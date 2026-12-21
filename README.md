@@ -65,28 +65,34 @@ sdk.dir=C\:\\Users\\yourname\\AppData\\Local\\Android\\Sdk
 2. 先体验的话，可以点「载入示例题库」，会导入 2 个牌组共 10 道题。
 3. 在「学习」页点击「开始复习」。每张卡选择答案或翻面，再看解析并评价掌握程度。
 4. 复习中如果想让 AI 解释，点结果下方的「问 AI 这道题」。AI 页面会自动带上题目、你的作答、答案和解析作为上下文。
-5. 在「设置」中填写 OpenAI 兼容接口，点击「保存并测试」。
+5. 在「设置」中选择 AI 服务商、粘贴对应的 API Key、选择模型，点击「保存并测试」。
 
 ## AI 接口配置
 
-在「设置 → AI 接口」填写：
+在「设置 → AI 接口」里先选「服务商」。常用服务商已内置接口地址和模型列表，选中后只需要粘贴 API Key，再选择模型即可：
 
-| 字段 | 说明 |
-| --- | --- |
-| Base URL | 通常填写到 `/v1`，例如 `https://api.deepseek.com/v1`。应用会自动补上 `/chat/completions`；也可以直接粘贴完整的 `/chat/completions` 地址。 |
-| API Key | 大多数云服务必填；Ollama、自建服务等可留空。 |
-| 模型 | 服务端要求的模型 ID，例如 `deepseek-chat`。 |
-
-示例：
-
-- DeepSeek：Base URL `https://api.deepseek.com/v1`，模型 `deepseek-chat`
-- OpenAI：Base URL `https://api.openai.com/v1`，模型填写账号可用的模型 ID
-- 本机 Ollama：Base URL `http://<电脑局域网IP>:11434/v1`，模型例如 `qwen2.5:7b`
-- 其他兼容服务：Base URL 填到其 OpenAI 兼容路径，例如智谱 `https://open.bigmodel.cn/api/paas/v4`
+| 服务商 | 内置接口地址 | 内置模型（可直接选择） |
+| --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-flash`、`deepseek-v4-pro` |
+| 阿里云百炼（通义千问） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus`、`qwen-max`、`qwen4-max`、`qwen3.8-max` 等 |
+| 火山方舟（豆包） | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seed-2-2-turbo-261215` 等 |
+| 智谱 AI（GLM） | `https://open.bigmodel.cn/api/paas/v4` | `glm-5.4`、`glm-5.3`、`glm-5.3-flash` 等 |
+| Kimi（月之暗面） | `https://api.moonshot.cn/v1` | `kimi-k3.1-pro`、`kimi-k3` 等 |
+| 硅基流动 | `https://api.siliconflow.cn/v1` | `deepseek-ai/DeepSeek-V3.1-Terminus` 等 |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini`、`gpt-4o` |
 
 说明：
 
-- 应用直接请求你填写的地址，不经过中间服务器。
+- 服务商预设会自动填好 Base URL，并在模型下拉框里提供常用模型；**只有 API Key 需要手动粘贴**。
+- 模型列表找不到需要的模型时，在模型下拉框选「自定义模型 ID…」，手动填服务商当前的模型 ID 即可。
+- 只有选择「自定义（自己填 Base URL）」时，才需要自行填写 Base URL、API Key 和模型，适用于 Ollama、自建网关或未列出的服务商。
+- 阿里云百炼请填写百炼控制台创建的 **API Key**，不是阿里云 RAM AccessKey。
+- 切换服务商时会清空已填的 API Key，避免把 A 服务商的 Key 发给 B 服务商；重新粘贴并保存即可。
+- 模型下拉列表是内置的常用起点，服务商的新模型可在「自定义模型 ID…」里填写。
+
+其他说明：
+
+- 应用直接请求所选服务商的接口，不经过中间服务器。
 - 「保存并测试」会向模型发送一条很短的测试消息，可能产生少量 Token 消耗。
 - 对话非流式返回：等待期间会显示「AI 正在思考…」。
 - 请求会携带最近 16 条非错误消息作为上下文；带上题目上下文时，还会附带当前题目信息。

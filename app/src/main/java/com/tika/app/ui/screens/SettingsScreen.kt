@@ -27,8 +27,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -46,6 +51,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.tika.app.ai.AiProvider
+import com.tika.app.ai.AiProviders
 import com.tika.app.model.AiSettings
 import com.tika.app.ui.AiTestState
 import com.tika.app.ui.AppUiState
@@ -63,9 +70,41 @@ fun SettingsScreen(
     onClearAiTest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var baseUrl by remember(state.settings.baseUrl) { mutableStateOf(state.settings.baseUrl) }
-    var apiKey by remember(state.settings.apiKey) { mutableStateOf(state.settings.apiKey) }
-    var model by remember(state.settings.model) { mutableStateOf(state.settings.model) }
+    val initialProvider = remember {
+        if (state.settings.baseUrl.isBlank()) {
+            AiProviders.presets.first()
+        } else {
+            AiProviders.forBaseUrl(state.settings.baseUrl) ?: AiProviders.custom
+        }
+    }
+    var providerId by remember { mutableStateOf(initialProvider.id) }
+    var baseUrl by remember {
+        mutableStateOf(
+            if (state.settings.baseUrl.isBlank() && !initialProvider.isCustom) {
+                initialProvider.baseUrl
+            } else {
+                state.settings.baseUrl
+            }
+        )
+    }
+    var apiKey by remember { mutableStateOf(state.settings.apiKey) }
+    var model by remember {
+        mutableStateOf(
+            if (state.settings.model.isBlank() && !initialProvider.isCustom) {
+                initialProvider.defaultModel
+            } else {
+                state.settings.model
+            }
+        )
+    }
+    var customModel by remember {
+        mutableStateOf(
+            !initialProvider.isCustom &&
+                state.settings.model.isNotBlank() &&
+                state.settings.model !in initialProvider.models
+        )
+    }
+    val provider = AiProviders.byId(providerId)
     var limitText by remember(state.settings.dailyNewLimit) {
         mutableStateOf(state.settings.dailyNewLimit.toString())
     }
@@ -83,6 +122,43 @@ fun SettingsScreen(
             ),
             test
         )
+    }
+
+    fun selectProvider(next: AiProvider) {
+        if (next.id == providerId) return
+        providerId = next.id
+        customModel = false
+        // 不同服务商的 Key 互不通用，切换时清空，避免一个服务商的 Key 被发到另一个服务商。
+        apiKey = ""
+        showKey = false
+        onClearAiTest()
+        if (next.isCustom) {
+            baseUrl = ""
+            model = ""
+        } else {
+            baseUrl = next.baseUrl
+            model = next.defaultModel
+        }
+    }
+
+    fun selectModel(nextModel: String) {
+        model = nextModel
+        customModel = false
+        onClearAiTest()
+    }
+
+    fun switchToCustomModel() {
+        customModel = true
+        onClearAiTest()
+    }
+
+    fun switchToPresetModel() {
+        if (provider.isCustom) return
+        customModel = false
+        if (model !in provider.models) {
+            model = provider.defaultModel
+        }
+        onClearAiTest()
     }
 
     fun saveLimitDraft() {
@@ -116,18 +192,35 @@ fun SettingsScreen(
         SectionHeader(title = "AI 接口")
         TikaCard(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = {
-                        baseUrl = it
-                        onClearAiTest()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Base URL") },
-                    placeholder = { Text("https://api.deepseek.com/v1") },
-                    supportingText = { Text("填写到 /v1 的地址，也可粘贴完整的 /chat/completions 地址。") },
-                    shape = RoundedCornerShape(14.dp)
+                ProviderDropdown(
+                    selected = provider,
+                    onSelect = { selectProvider(it) }
+                )
+                if (provider.isCustom) {
+                    OutlinedTextField(
+                        value = baseUrl,
+                        onValueChange = {
+                            baseUrl = it
+                            onClearAiTest()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Base URL") },
+                        placeholder = { Text("https://…/v1") },
+                        supportingText = { Text("填写到 /v1 的地址，也可粘贴完整的 /chat/completions 地址。") },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                } else {
+                    Text(
+                        text = "接口地址：${provider.baseUrl}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = provider.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = apiKey,
@@ -138,8 +231,16 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = { Text("API Key") },
-                    placeholder = { Text("sk-… 或留空") },
-                    supportingText = { Text("仅保存在本机应用私有配置中，不加密；请使用权限受限的 Key。") },
+                    placeholder = { Text(if (provider.isCustom) "sk-… 或留空" else "粘贴 API Key") },
+                    supportingText = {
+                        Text(
+                            if (provider.isCustom) {
+                                "仅保存在本机应用私有配置中，不加密；请使用权限受限的 Key。"
+                            } else {
+                                "只需粘贴该服务商的 API Key；地址和模型已自动配置。Key 仅保存在本机，不加密。"
+                            }
+                        )
+                    },
                     visualTransformation = if (showKey) {
                         VisualTransformation.None
                     } else {
@@ -156,18 +257,44 @@ fun SettingsScreen(
                     },
                     shape = RoundedCornerShape(14.dp)
                 )
-                OutlinedTextField(
-                    value = model,
-                    onValueChange = {
-                        model = it
-                        onClearAiTest()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("模型") },
-                    placeholder = { Text("deepseek-chat") },
-                    shape = RoundedCornerShape(14.dp)
-                )
+                if (provider.isCustom) {
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = {
+                            model = it
+                            onClearAiTest()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("模型") },
+                        placeholder = { Text("例如 deepseek-chat 或 qwen-plus") },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                } else if (customModel) {
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = {
+                            model = it
+                            onClearAiTest()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("模型 ID") },
+                        placeholder = { Text(provider.defaultModel) },
+                        supportingText = { Text("当前模型不在预设列表中，可直接修改。") },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    TextButton(onClick = { switchToPresetModel() }) {
+                        Text("从预设模型中选择")
+                    }
+                } else {
+                    ModelDropdown(
+                        selected = model,
+                        models = provider.models,
+                        onSelect = { selectModel(it) },
+                        onCustom = { switchToCustomModel() }
+                    )
+                }
                 Text(
                     text = "测试连接会向模型发送一条很短的消息，可能消耗少量 Token。接口需兼容 OpenAI /chat/completions。",
                     style = MaterialTheme.typography.bodySmall,
@@ -356,6 +483,98 @@ fun SettingsScreen(
                 TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProviderDropdown(
+    selected: AiProvider,
+    onSelect: (AiProvider) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded },
+        modifier = modifier
+    ) {
+        OutlinedTextField(
+            value = selected.name,
+            onValueChange = {},
+            readOnly = true,
+            modifier = Modifier
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                .fillMaxWidth(),
+            label = { Text("服务商") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            shape = RoundedCornerShape(14.dp)
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            AiProviders.all.forEach { provider ->
+                DropdownMenuItem(
+                    text = { Text(provider.name) },
+                    onClick = {
+                        expanded = false
+                        onSelect(provider)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelDropdown(
+    selected: String,
+    models: List<String>,
+    onSelect: (String) -> Unit,
+    onCustom: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded },
+        modifier = modifier
+    ) {
+        OutlinedTextField(
+            value = selected,
+            onValueChange = {},
+            readOnly = true,
+            modifier = Modifier
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                .fillMaxWidth(),
+            label = { Text("模型") },
+            placeholder = { Text("选择模型") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            shape = RoundedCornerShape(14.dp)
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            models.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option) },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("自定义模型 ID…") },
+                onClick = {
+                    expanded = false
+                    onCustom()
+                }
+            )
+        }
     }
 }
 
