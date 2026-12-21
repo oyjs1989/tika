@@ -5,17 +5,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.MalformedURLException
-import java.net.SocketTimeoutException
-import java.net.URL
-import java.net.UnknownHostException
-import javax.net.ssl.SSLException
 
 data class AiMessage(val role: String, val content: String)
 
-class AiException(message: String) : Exception(message)
+class AiException(message: String, val httpCode: Int? = null) : Exception(message)
 
 /**
  * 不依赖第三方 SDK 的 OpenAI 兼容 Chat Completions 客户端。
@@ -37,27 +30,22 @@ object OpenAiClient {
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
     }
 
-    suspend fun chat(settings: AiSettings, messages: List<AiMessage>): String = withContext(Dispatchers.IO) {
-        validate(settings)?.let { throw AiException(it) }
+    /** Responses API 地址。兼容只填 Base URL、完整 /chat/completions 地址或完整 /responses 地址。 */
+    fun responsesEndpoint(baseUrl: String): String {
+        val base = baseUrl.trim().trimEnd('/')
+        val withoutSuffix = base
+            .removeSuffix("/chat/completions")
+            .removeSuffix("/responses")
+            .trimEnd('/')
+        return "$withoutSuffix/responses"
+    }
 
-        var connection: HttpURLConnection? = null
-        try {
-            val url = URL(endpoint(settings.baseUrl))
-            if (url.protocol != "http" && url.protocol != "https") {
-                throw AiException("仅支持 http/https 接口地址")
-            }
-            connection = (url.openConnection() as? HttpURLConnection)
-                ?: throw AiException("仅支持 http/https 接口地址")
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 20_000
-            connection.readTimeout = 90_000
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("Accept", "application/json")
-            val key = settings.apiKey.trim().replace("\r", "").replace("\n", "")
-            if (key.isNotEmpty()) {
-                connection.setRequestProperty("Authorization", "Bearer $key")
-            }
+    suspend fun chat(settings: AiSettings, messages: List<AiMessage>): String =
+        chatCompletion(settings, messages).text
+
+    suspend fun chatCompletion(settings: AiSettings, messages: List<AiMessage>): AiCompletion =
+        withContext(Dispatchers.IO) {
+            validate(settings)?.let { throw AiException(it) }
 
             val body = JSONObject().apply {
                 put("model", settings.model.trim())
@@ -71,35 +59,9 @@ object OpenAiClient {
                 })
                 put("stream", false)
             }
-            val bytes = body.toString().toByteArray(Charsets.UTF_8)
-            connection.setFixedLengthStreamingMode(bytes.size)
-            connection.outputStream.use { it.write(bytes) }
-
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                throw AiException("接口返回 $code：${errorDetail(raw, connection.responseMessage)}")
-            }
-            parseContent(raw)
-        } catch (e: AiException) {
-            throw e
-        } catch (e: SocketTimeoutException) {
-            throw AiException("请求超时，请检查网络或接口地址。")
-        } catch (e: UnknownHostException) {
-            throw AiException("无法连接服务器，请检查 Base URL 与网络。")
-        } catch (e: SSLException) {
-            throw AiException("HTTPS 连接失败：${e.message ?: "证书或网络异常"}")
-        } catch (e: MalformedURLException) {
-            throw AiException("接口地址格式不正确。")
-        } catch (e: IOException) {
-            throw AiException("网络请求失败：${e.message ?: "未知错误"}")
-        } catch (e: Exception) {
-            throw AiException("调用 AI 失败：${e.message ?: "未知错误"}")
-        } finally {
-            connection?.disconnect()
+            val raw = AiHttp.postJson(endpoint(settings.baseUrl), settings.apiKey, body)
+            AiCompletion(text = parseContent(raw))
         }
-    }
 
     private fun parseContent(raw: String): String {
         val root = try {
@@ -130,28 +92,4 @@ object OpenAiClient {
         if (text.isNotEmpty()) return text
         throw AiException("模型没有返回文本内容")
     }
-
-    private fun errorDetail(raw: String, fallback: String?): String {
-        if (raw.isNotBlank()) {
-            try {
-                val obj = JSONObject(raw)
-                val error = obj.opt("error")
-                if (error is JSONObject) {
-                    val message = error.optString("message", "").ifBlank { error.optString("code", "") }
-                    if (message.isNotBlank()) return truncate(message)
-                } else if (error is String && error.isNotBlank()) {
-                    return truncate(error)
-                }
-                val message = obj.optString("message", "")
-                if (message.isNotBlank()) return truncate(message)
-            } catch (_: Exception) {
-                // 不是 JSON，直接展示文本片段
-            }
-            return truncate(raw.replace(Regex("\\s+"), " ").trim())
-        }
-        return fallback?.takeIf { it.isNotBlank() }?.let { truncate(it) } ?: "请求失败"
-    }
-
-    private fun truncate(text: String, max: Int = 300): String =
-        if (text.length <= max) text else text.take(max) + "…"
 }

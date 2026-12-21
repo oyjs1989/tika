@@ -6,8 +6,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * 受 Anki / SM-2 启发的间隔重复调度：
- * - 新卡通过「良好」进入 1 天间隔，「简单」进入 4 天；
+ * 基于遗忘曲线的间隔重复调度（简化 SM-2）：
+ * - 新卡先进入短期学习步：「重来」1 分钟、「困难」5 分钟、「良好」10 分钟、「简单」4 天；
+ * - 学习步中的卡再选「良好」毕业到 1 天，之后按 ease 因子逐渐拉长间隔；
  * - 复习卡按 ease 因子增长间隔，困难增长更慢，重来回到 10 分钟学习步；
  * - 选择题、填空题与记忆卡共用同一套进度。
  */
@@ -15,6 +16,9 @@ object Scheduler {
     const val MINUTE_MS = 60L * 1000L
     const val DAY_MS = 24L * 60L * MINUTE_MS
     private const val RELEARN_MINUTES = 10L
+    private const val AGAIN_LEARNING_MINUTES = 1L
+    private const val HARD_LEARNING_MINUTES = 5L
+    private const val GOOD_LEARNING_MINUTES = 10L
     private const val MIN_EASE = 1.3
 
     fun schedule(previous: CardProgress, grade: Grade, now: Long): CardProgress {
@@ -27,10 +31,15 @@ object Scheduler {
 
         when (grade) {
             Grade.AGAIN -> {
-                if (wasReview) lapses += 1
                 ease = (ease - 0.20).coerceAtLeast(MIN_EASE)
                 intervalDays = 0.0
-                dueAt = now + RELEARN_MINUTES * MINUTE_MS
+                dueAt = if (wasReview) {
+                    lapses += 1
+                    now + RELEARN_MINUTES * MINUTE_MS
+                } else {
+                    // 新卡和学习步中的卡「重来」要比重来后仍算记得的「困难」更早出现。
+                    now + AGAIN_LEARNING_MINUTES * MINUTE_MS
+                }
             }
 
             Grade.HARD -> {
@@ -40,17 +49,26 @@ object Scheduler {
                     dueAt = now + (intervalDays * DAY_MS).toLong()
                 } else {
                     intervalDays = 0.0
-                    dueAt = now + RELEARN_MINUTES * MINUTE_MS
+                    dueAt = now + HARD_LEARNING_MINUTES * MINUTE_MS
                 }
             }
 
             Grade.GOOD -> {
-                intervalDays = when {
-                    wasNew -> 1.0
-                    previous.intervalDays < 1.0 -> 1.0
-                    else -> (previous.intervalDays * ease).coerceAtLeast(1.0)
+                when {
+                    // 新卡先走一个短期学习步，模拟遗忘曲线最初最快的衰减。
+                    wasNew -> {
+                        intervalDays = 0.0
+                        dueAt = now + GOOD_LEARNING_MINUTES * MINUTE_MS
+                    }
+                    previous.intervalDays < 1.0 -> {
+                        intervalDays = 1.0
+                        dueAt = now + DAY_MS
+                    }
+                    else -> {
+                        intervalDays = (previous.intervalDays * ease).coerceAtLeast(1.0)
+                        dueAt = now + (intervalDays * DAY_MS).toLong()
+                    }
                 }
-                dueAt = now + (intervalDays * DAY_MS).toLong()
             }
 
             Grade.EASY -> {

@@ -138,6 +138,9 @@ fun AppRoot(
                     onAskAi = { question, selected, input, correct ->
                         viewModel.askAiAbout(question, selected, input, correct)
                     },
+                    onAskAiMemory = { question, selected, input, correct ->
+                        viewModel.askAiAboutMemory(question, selected, input, correct)
+                    },
                     onExit = viewModel::exitReview,
                     onRestart = viewModel::restartReview
                 )
@@ -201,6 +204,7 @@ fun AppRoot(
                                     onSend = viewModel::sendAiMessage,
                                     onClearChat = viewModel::clearChat,
                                     onDismissContext = viewModel::dismissAiContext,
+                                    onApplyCardAction = viewModel::applyAiAction,
                                     onOpenSettings = { viewModel.selectTab(Tab.SETTINGS) },
                                     onResumeReview = viewModel::resumeReview,
                                     onEndReview = viewModel::discardReview,

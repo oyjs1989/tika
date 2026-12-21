@@ -1,7 +1,9 @@
 package com.tika.app.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,13 +51,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.tika.app.ai.AiSearch
 import com.tika.app.ai.OpenAiClient
+import com.tika.app.model.CardAction
+import com.tika.app.model.CardActionType
 import com.tika.app.model.ChatMessage
 import com.tika.app.model.ChatRole
+import com.tika.app.model.ChatSearchBackend
+import com.tika.app.model.ChatSource
+import com.tika.app.model.optionLetter
 import com.tika.app.ui.AppUiState
 import com.tika.app.ui.components.ResumeReviewBanner
 import com.tika.app.ui.components.ScreenHeader
@@ -67,12 +76,19 @@ fun AiScreen(
     onSend: (String) -> Unit,
     onClearChat: () -> Unit,
     onDismissContext: () -> Unit,
+    onApplyCardAction: (String, String) -> Unit,
     onOpenSettings: () -> Unit,
     onResumeReview: () -> Unit,
     onEndReview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val configured = OpenAiClient.validate(state.settings) == null
+    val searchCapability = AiSearch.capability(state.settings)
+    val searchStatus = when {
+        !state.settings.webSearchEnabled -> "联网搜索已关闭"
+        searchCapability.available -> searchCapability.label
+        else -> "联网搜索未生效"
+    }
     val pausedSession = state.session?.takeIf { !it.finished }
     var input by remember { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -109,7 +125,7 @@ fun AiScreen(
             ScreenHeader(
                 title = "AI 助教",
                 subtitle = if (configured) {
-                    "模型：${state.settings.model.trim()}"
+                    "模型：${state.settings.model.trim()} · $searchStatus"
                 } else {
                     "尚未配置接口，先到设置里连接模型"
                 },
@@ -121,6 +137,42 @@ fun AiScreen(
                     }
                 }
             )
+        }
+
+        if (configured && state.settings.webSearchEnabled && !searchCapability.available) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 10.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            ) {
+                Text(
+                    text = "联网搜索未生效：${searchCapability.hint}",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
+        }
+
+        state.webSearchIssue?.let { issue ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 10.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer
+            ) {
+                Text(
+                    text = issue,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
         }
 
         if (pausedSession != null) {
@@ -208,11 +260,14 @@ fun AiScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(state.chat, key = { it.id }) { message ->
-                        ChatBubble(message)
+                        ChatBubble(
+                            message = message,
+                            onApplyAction = { actionId -> onApplyCardAction(message.id, actionId) }
+                        )
                     }
                     if (state.aiLoading) {
                         item(key = "typing") {
-                            TypingBubble()
+                            TypingBubble(searching = state.aiSearching)
                         }
                     }
                 }
@@ -261,10 +316,10 @@ fun AiScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("清空对话？", style = MaterialTheme.typography.headlineSmall) },
+            title = { Text("清空当前对话？", style = MaterialTheme.typography.headlineSmall) },
             text = {
                 Text(
-                    text = "所有 AI 对话会从本机删除，当前题目上下文会保留，之后仍可继续追问。",
+                    text = "当前这组 AI 对话会从本机删除，其他题目的对话会保留；当前题目上下文会保留，之后仍可继续追问。",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -292,12 +347,13 @@ private fun suggestionsFor(hasContext: Boolean): List<String> = if (hasContext) 
     listOf(
         "请详细解释这道题",
         "这题最容易错在哪里？",
-        "给我一个记忆口诀"
+        "用记忆法帮我记住这题",
+        "再出一道选择题"
     )
 } else {
     listOf(
         "帮我安排一个 7 天刷题计划",
-        "什么是间隔重复？",
+        "用记忆宫殿帮我记东西",
         "怎么判断自己真的掌握了？"
     )
 }
@@ -386,7 +442,7 @@ private fun EmptyChatState(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "概念、题目或复习计划都可以丢过来。也可以回到复习，点「问 AI 这道题」带上题目上下文。",
+            text = "概念、题目或复习计划都可以丢过来。也可以回到复习，点「问 AI 这道题」或「用记忆法记住」带上题目上下文。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -436,7 +492,10 @@ private fun EmptyChatState(
 }
 
 @Composable
-private fun ChatBubble(message: ChatMessage) {
+private fun ChatBubble(
+    message: ChatMessage,
+    onApplyAction: (String) -> Unit = {}
+) {
     val isUser = message.role == ChatRole.USER
     val scheme = MaterialTheme.colorScheme
     val background = when {
@@ -454,6 +513,7 @@ private fun ChatBubble(message: ChatMessage) {
     } else {
         RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp)
     }
+    val searchLabel = searchLabel(message)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -467,11 +527,201 @@ private fun ChatBubble(message: ChatMessage) {
             border = if (isUser || message.isError) null else BorderStroke(1.dp, scheme.outlineVariant),
             tonalElevation = 0.dp
         ) {
-            SelectionContainer {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+                if (!isUser && !message.isError &&
+                    (searchLabel.isNotEmpty() || message.sources.isNotEmpty())
+                ) {
+                    Spacer(Modifier.height(8.dp))
+                    if (searchLabel.isNotEmpty()) {
+                        Text(
+                            text = searchLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.primary
+                        )
+                    }
+                    if (message.sources.isNotEmpty()) {
+                        if (searchLabel.isNotEmpty()) Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "参考来源",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                        message.sources.forEachIndexed { index, source ->
+                            SourceRow(index = index + 1, source = source)
+                        }
+                    }
+                }
+                if (!isUser && !message.isError && message.cardActions.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        message.cardActions.forEach { action ->
+                            CardActionProposal(
+                                action = action,
+                                onApply = { onApplyAction(action.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardActionProposal(
+    action: CardAction,
+    onApply: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = scheme.secondaryContainer,
+        contentColor = scheme.onSecondaryContainer,
+        tonalElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = when (action.type) {
+                    CardActionType.SAVE_MEMORY_CUE -> "保存记忆提示到卡片"
+                    CardActionType.ADD_TAGS -> "给卡片添加标签"
+                    CardActionType.CREATE_QUESTION -> "创建一道${action.questionType?.label ?: "选择"}题"
+                },
+                style = MaterialTheme.typography.labelLarge
+            )
+            if (action.questionTitle.isNotBlank()) {
                 Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    text = action.questionTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSecondaryContainer.copy(alpha = 0.72f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            when (action.type) {
+                CardActionType.SAVE_MEMORY_CUE -> Text(
+                    text = action.cue,
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                CardActionType.ADD_TAGS -> Text(
+                    text = action.tags.joinToString("、"),
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                CardActionType.CREATE_QUESTION -> Column(
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = action.stem,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    action.options.forEachIndexed { index, option ->
+                        Text(
+                            text = "${optionLetter(index)}. $option",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Text(
+                        text = "答案：${action.correct.joinToString("、") { optionLetter(it) }}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.primary
+                    )
+                    if (action.explanation.isNotBlank()) {
+                        Text(
+                            text = "解析：${action.explanation}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSecondaryContainer.copy(alpha = 0.82f)
+                        )
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (action.applied) "已应用" else "确认后才会写入本地数据",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSecondaryContainer.copy(alpha = 0.75f),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onApply,
+                    enabled = !action.applied,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = scheme.onSecondaryContainer
+                    )
+                ) {
+                    Text(
+                        if (action.applied) {
+                            "已应用"
+                        } else {
+                            when (action.type) {
+                                CardActionType.SAVE_MEMORY_CUE -> "保存到卡片"
+                                CardActionType.ADD_TAGS -> "添加标签"
+                                CardActionType.CREATE_QUESTION -> "加入题库"
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun searchLabel(message: ChatMessage): String = when {
+    message.searchBackend == ChatSearchBackend.NATIVE -> "已联网搜索（原生）"
+    message.searchBackend == ChatSearchBackend.FALLBACK -> "已联网搜索（博查兜底）"
+    message.usedWebSearch -> "已联网搜索"
+    else -> ""
+}
+
+@Composable
+private fun SourceRow(index: Int, source: ChatSource) {
+    val uriHandler = LocalUriHandler.current
+    val scheme = MaterialTheme.colorScheme
+    val host = remember(source.url) {
+        runCatching { Uri.parse(source.url).host }.getOrNull().orEmpty()
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                if (source.url.startsWith("http://") || source.url.startsWith("https://")) {
+                    runCatching { uriHandler.openUri(source.url) }
+                }
+            }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = "[$index]",
+            style = MaterialTheme.typography.labelSmall,
+            color = scheme.primary,
+            modifier = Modifier.width(24.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = source.title.ifBlank { source.url },
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (host.isNotBlank()) {
+                Text(
+                    text = host,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.primary
                 )
             }
         }
@@ -479,7 +729,7 @@ private fun ChatBubble(message: ChatMessage) {
 }
 
 @Composable
-private fun TypingBubble() {
+private fun TypingBubble(searching: Boolean) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start
@@ -502,7 +752,7 @@ private fun TypingBubble() {
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "AI 正在思考…",
+                    text = if (searching) "AI 正在联网检索…" else "AI 正在思考…",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

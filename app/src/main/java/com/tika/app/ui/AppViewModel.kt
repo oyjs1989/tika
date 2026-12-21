@@ -6,8 +6,15 @@ import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.tika.app.ai.AiCompletion
+import com.tika.app.ai.AiException
 import com.tika.app.ai.AiMessage
+import com.tika.app.ai.AiSearch
+import com.tika.app.ai.BochaSearchClient
+import com.tika.app.ai.CardActionProtocol
+import com.tika.app.ai.MemoryCoach
 import com.tika.app.ai.OpenAiClient
+import com.tika.app.ai.WebSearchResult
 import com.tika.app.data.AppRepository
 import com.tika.app.engine.Grade
 import com.tika.app.engine.QuestionGrader
@@ -15,11 +22,17 @@ import com.tika.app.engine.Scheduler
 import com.tika.app.engine.StudyPlanner
 import com.tika.app.model.AiSettings
 import com.tika.app.model.BankState
+import com.tika.app.model.CardActionType
 import com.tika.app.model.CardProgress
 import com.tika.app.model.ChatMessage
 import com.tika.app.model.ChatRole
+import com.tika.app.model.ChatSearchBackend
 import com.tika.app.model.DailyStat
+import com.tika.app.model.GENERAL_CHAT_SESSION
 import com.tika.app.model.Question
+import com.tika.app.model.questionChatSessionKey
+import com.tika.app.model.QuestionType
+import com.tika.app.model.buildQuestionId
 import com.tika.app.parser.QuestionParser
 import com.tika.app.parser.TextDecoding
 import kotlinx.coroutines.CancellationException
@@ -52,12 +65,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var aiTestJob: Job? = null
     private var aiRequestToken = 0L
     private var aiTestToken = 0L
+    /** 本次进程内某个 Base URL 的原生联网搜索已被服务商拒绝时，后续不再反复触发同样的 403。 */
+    private var nativeSearchBlockedForBaseUrl: String? = null
 
     init {
         _uiState.update { derive(it.copy(settings = repo.loadSettings())) }
         viewModelScope.launch {
             val bankResult = withContext(Dispatchers.IO) { runCatching { repo.loadState() } }
-            val chatResult = withContext(Dispatchers.IO) { runCatching { repo.loadChat() } }
+            val chatResult = withContext(Dispatchers.IO) { runCatching { repo.loadChatSessions() } }
             val warnings = mutableListOf<String>()
             bankResult.onSuccess { bank ->
                 _uiState.update {
@@ -65,15 +80,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             questions = bank.questions,
                             progress = bank.progress,
-                            dailyStats = bank.dailyStats
+                            dailyStats = bank.dailyStats,
+                            memoryNotes = bank.memoryNotes
                         )
                     )
                 }
             }.onFailure { error ->
                 warnings += "读取本地题库失败：${error.message ?: "未知错误"}"
             }
-            chatResult.onSuccess { chat ->
-                _uiState.update { derive(it.copy(chat = chat)) }
+            chatResult.onSuccess { sessions ->
+                _uiState.update {
+                    derive(
+                        it.copy(
+                            chatSessions = sessions,
+                            chatSessionKey = GENERAL_CHAT_SESSION,
+                            chat = sessions[GENERAL_CHAT_SESSION].orEmpty()
+                        )
+                    )
+                }
             }.onFailure { error ->
                 warnings += "读取聊天记录失败：${error.message ?: "未知错误"}"
             }
@@ -126,7 +150,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             BankState(
                                 questions = snapshot.questions,
                                 progress = snapshot.progress,
-                                dailyStats = snapshot.dailyStats
+                                dailyStats = snapshot.dailyStats,
+                                memoryNotes = snapshot.memoryNotes
                             )
                         )
                     }.onFailure { Log.e(TAG, "保存题库失败", it) }
@@ -142,12 +167,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             persistMutex.withLock {
                 if (revision != chatRevision) return@withLock
                 withContext(Dispatchers.IO) {
-                    runCatching { repo.saveChat(snapshot.chat) }
+                    runCatching { repo.saveChatSessions(snapshot.chatSessions) }
                         .onFailure { Log.e(TAG, "保存聊天记录失败", it) }
                 }
             }
         }
     }
+
+    private fun withSessionMessages(
+        state: AppUiState,
+        sessionKey: String,
+        messages: List<ChatMessage>
+    ): AppUiState {
+        val sessions = if (messages.isEmpty()) {
+            state.chatSessions - sessionKey
+        } else {
+            state.chatSessions + (sessionKey to messages)
+        }
+        val visibleChat = if (state.chatSessionKey == sessionKey) messages else state.chat
+        return state.copy(chatSessions = sessions, chat = visibleChat)
+    }
+
+    private fun appendSessionMessage(
+        state: AppUiState,
+        sessionKey: String,
+        message: ChatMessage
+    ): AppUiState {
+        val base = if (state.chatSessionKey == sessionKey) {
+            state.chat
+        } else {
+            state.chatSessions[sessionKey].orEmpty()
+        }
+        return withSessionMessages(state, sessionKey, base + message)
+    }
+
+    private fun switchChatSession(state: AppUiState, sessionKey: String): AppUiState =
+        state.copy(chatSessionKey = sessionKey, chat = state.chatSessions[sessionKey].orEmpty())
 
     // ---------------------------------------------------------------------
     // 轻量 UI 事件
@@ -433,20 +488,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value
         val removedIds = current.questions.filter { it.deck == name }.map { it.id }.toSet()
         if (removedIds.isEmpty()) return
+        val removedSessionKeys = removedIds.map(::questionChatSessionKey).toSet()
         val sessionAffected = current.session?.queue?.any { it in removedIds } == true
-        _uiState.update {
+        _uiState.update { state ->
+            val remainingSessions = state.chatSessions.filterKeys { key -> key !in removedSessionKeys }
+            val contextRemoved = state.aiContext?.questionId in removedIds
+            val activeRemoved = state.chatSessionKey in removedSessionKeys || contextRemoved
+            val nextSessionKey = if (activeRemoved) GENERAL_CHAT_SESSION else state.chatSessionKey
+            val nextChat = if (nextSessionKey != state.chatSessionKey) {
+                remainingSessions[nextSessionKey].orEmpty()
+            } else {
+                state.chat
+            }
             derive(
-                it.copy(
-                    questions = it.questions.filterNot { question -> question.deck == name },
-                    progress = it.progress.filterKeys { id -> id !in removedIds },
-                    session = if (sessionAffected) null else it.session,
-                    showReview = if (sessionAffected) false else it.showReview,
-                    openDeck = if (it.openDeck == name) null else it.openDeck,
+                state.copy(
+                    questions = state.questions.filterNot { question -> question.deck == name },
+                    progress = state.progress.filterKeys { id -> id !in removedIds },
+                    memoryNotes = state.memoryNotes.filterKeys { id -> id !in removedIds },
+                    chatSessions = remainingSessions,
+                    chatSessionKey = nextSessionKey,
+                    chat = nextChat,
+                    aiContext = if (contextRemoved) null else state.aiContext,
+                    session = if (sessionAffected) null else state.session,
+                    showReview = if (sessionAffected) false else state.showReview,
+                    openDeck = if (state.openDeck == name) null else state.openDeck,
                     message = "已删除牌组「$name」"
                 )
             )
         }
         persistBank()
+        persistChat()
     }
 
     fun resetDeckProgress(name: String) {
@@ -480,12 +551,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     questions = emptyList(),
                     progress = emptyMap(),
                     dailyStats = emptyMap(),
+                    memoryNotes = emptyMap(),
                     chat = emptyList(),
+                    chatSessions = emptyMap(),
+                    chatSessionKey = GENERAL_CHAT_SESSION,
                     session = null,
                     showReview = false,
                     openDeck = null,
                     aiContext = null,
                     aiLoading = false,
+                    aiSearching = false,
+                    webSearchIssue = null,
                     aiTest = AiTestState(),
                     importSummary = null,
                     tab = Tab.TODAY,
@@ -502,10 +578,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------------
 
     fun askAiAbout(question: Question, selected: Set<Int>, input: String, correct: Boolean?) {
-        val body = QuestionGrader.buildAiContext(question, selected, input, correct)
-        _uiState.update {
-            it.copy(
-                aiContext = AiQuestionContext(question.id, question.stem, body),
+        openAiAbout(question, selected, input, correct)
+    }
+
+    /** 从复习结果页进入 AI 记忆教练，并自动发出一次记忆请求。 */
+    fun askAiAboutMemory(question: Question, selected: Set<Int>, input: String, correct: Boolean?) {
+        if (_uiState.value.aiLoading) {
+            _uiState.update { it.copy(message = "AI 正在回复，请稍候再试") }
+            return
+        }
+        openAiAbout(question, selected, input, correct)
+        val savedCue = _uiState.value.memoryNotes[question.id].orEmpty()
+        if (savedCue.isNotBlank()) {
+            // 已经保存过记忆提示：直接复用，不重复调用 AI，避免每次复习都重新生成。
+            val cached = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                role = ChatRole.ASSISTANT,
+                content = "（使用已保存的记忆提示，未重新生成）\n\n$savedCue\n\n如需更新，请回复「重新生成记忆提示」。",
+                createdAt = System.currentTimeMillis()
+            )
+            _uiState.update { state ->
+                appendSessionMessage(state, questionChatSessionKey(question.id), cached)
+            }
+            persistChat()
+        } else {
+            sendAiMessage(MemoryCoach.TRIGGER)
+        }
+    }
+
+    private fun openAiAbout(question: Question, selected: Set<Int>, input: String, correct: Boolean?) {
+        val baseBody = QuestionGrader.buildAiContext(question, selected, input, correct)
+        val currentCue = _uiState.value.memoryNotes[question.id].orEmpty()
+        val body = buildString {
+            append(baseBody)
+            if (currentCue.isNotBlank()) {
+                append("\n\n当前卡片已有的记忆提示（如果保存新提示，会替换这段）：\n")
+                append(currentCue)
+            }
+        }
+        _uiState.update { state ->
+            val sessionKey = questionChatSessionKey(question.id)
+            switchChatSession(state, sessionKey).copy(
+                aiContext = AiQuestionContext(question.id, question.stem, body, question.deck),
                 showReview = false,
                 tab = Tab.AI,
                 openDeck = null
@@ -513,15 +627,124 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 应用一条 AI 建议的卡片操作；用户在聊天里点确认按钮后才调用。 */
+    fun applyAiAction(messageId: String, actionId: String) {
+        val state = _uiState.value
+        val message = state.chat.firstOrNull { it.id == messageId } ?: return
+        val action = message.cardActions.firstOrNull { it.id == actionId } ?: return
+        if (action.applied) return
+        val sourceQuestion = state.questions.firstOrNull { it.id == action.questionId }
+        if (action.type != CardActionType.CREATE_QUESTION && sourceQuestion == null) {
+            _uiState.update { it.copy(message = "卡片已不存在，无法应用这条操作") }
+            return
+        }
+
+        val updatedQuestions: List<Question>
+        val updatedNotes: Map<String, String>
+        val result: String
+        when (action.type) {
+            CardActionType.SAVE_MEMORY_CUE -> {
+                updatedQuestions = state.questions
+                updatedNotes = state.memoryNotes + (sourceQuestion!!.id to action.cue)
+                result = "记忆提示已保存到卡片"
+            }
+
+            CardActionType.ADD_TAGS -> {
+                updatedQuestions = state.questions.map { item ->
+                    if (item.id == sourceQuestion!!.id) {
+                        item.copy(tags = (item.tags + action.tags).distinct())
+                    } else {
+                        item
+                    }
+                }
+                updatedNotes = state.memoryNotes
+                result = "卡片标签已更新"
+            }
+
+            CardActionType.CREATE_QUESTION -> {
+                val newType = action.questionType
+                val deck = action.deck.ifBlank { sourceQuestion?.deck.orEmpty() }
+                if (newType == null || (newType != QuestionType.SINGLE && newType != QuestionType.MULTIPLE)) {
+                    _uiState.update { it.copy(message = "AI 生成的选择题类型无法识别，未创建") }
+                    return
+                }
+                val correct = action.correct.distinct().sorted()
+                val valid = deck.isNotBlank() &&
+                    action.stem.isNotBlank() &&
+                    action.options.size in 2..26 &&
+                    correct.isNotEmpty() &&
+                    correct.all { it in action.options.indices } &&
+                    (newType != QuestionType.SINGLE || correct.size == 1) &&
+                    (newType != QuestionType.MULTIPLE || correct.size >= 2)
+                if (!valid) {
+                    _uiState.update { it.copy(message = "AI 生成的选择题数据不完整，未创建") }
+                    return
+                }
+                val id = buildQuestionId(deck, newType, action.stem, action.options, correct, "")
+                if (state.questions.any { it.id == id }) {
+                    updatedQuestions = state.questions
+                    updatedNotes = state.memoryNotes
+                    result = "题目已存在，未重复创建"
+                } else {
+                    val newQuestion = Question(
+                        id = id,
+                        deck = deck,
+                        type = newType,
+                        stem = action.stem,
+                        options = action.options,
+                        correct = correct,
+                        answerText = "",
+                        explanation = action.explanation,
+                        tags = action.tags
+                    )
+                    updatedQuestions = state.questions + newQuestion
+                    updatedNotes = state.memoryNotes
+                    result = "已创建${newType.label}并加入「$deck」"
+                }
+            }
+        }
+
+        _uiState.update { current ->
+            val updatedChat = current.chat.map { item ->
+                if (item.id == messageId) {
+                    item.copy(
+                        cardActions = item.cardActions.map { candidate ->
+                            if (candidate.id == actionId) candidate.copy(applied = true) else candidate
+                        }
+                    )
+                } else {
+                    item
+                }
+            }
+            derive(
+                withSessionMessages(current, current.chatSessionKey, updatedChat).copy(
+                    questions = updatedQuestions,
+                    memoryNotes = updatedNotes,
+                    message = result
+                )
+            )
+        }
+        persistBank()
+        persistChat()
+    }
+
     fun dismissAiContext() {
-        _uiState.update { it.copy(aiContext = null) }
+        _uiState.update { state ->
+            switchChatSession(state.copy(aiContext = null), GENERAL_CHAT_SESSION)
+        }
     }
 
     fun clearChat() {
+        val sessionKey = _uiState.value.chatSessionKey
         aiRequestToken += 1
         aiJob?.cancel()
         aiJob = null
-        _uiState.update { it.copy(chat = emptyList(), aiLoading = false) }
+        _uiState.update { state ->
+            withSessionMessages(state, sessionKey, emptyList()).copy(
+                aiLoading = false,
+                aiSearching = false
+            )
+        }
         persistChat()
     }
 
@@ -530,6 +753,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isEmpty()) return
         val state = _uiState.value
         if (state.aiLoading) return
+        val sessionKey = state.chatSessionKey
 
         val userMessage = ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -537,7 +761,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             content = text,
             createdAt = System.currentTimeMillis()
         )
-        _uiState.update { derive(it.copy(chat = it.chat + userMessage, aiLoading = true)) }
+        _uiState.update { current ->
+            derive(
+                appendSessionMessage(current, sessionKey, userMessage).copy(
+                    aiLoading = true,
+                    aiSearching = false
+                )
+            )
+        }
         persistChat()
 
         val validation = OpenAiClient.validate(state.settings)
@@ -549,34 +780,137 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isError = true,
                 createdAt = System.currentTimeMillis()
             )
-            _uiState.update { derive(it.copy(chat = it.chat + message, aiLoading = false)) }
+            _uiState.update { current ->
+                derive(
+                    appendSessionMessage(current, sessionKey, message).copy(
+                        aiLoading = false,
+                        aiSearching = false
+                    )
+                )
+            }
             persistChat()
             return
         }
 
         val token = ++aiRequestToken
         val current = _uiState.value
-        val history = current.chat.filter { !it.isError }.takeLast(16)
-        val requestMessages = buildList {
-            add(AiMessage("system", buildSystemPrompt(current.aiContext)))
-            history.forEach { add(AiMessage(it.role.wire, it.content)) }
+        val history = current.chatSessions[sessionKey].orEmpty().filter { !it.isError }.takeLast(16)
+        val settings = current.settings
+        val nativeSearchBlocked = settings.webSearchEnabled &&
+            nativeSearchBlockedForBaseUrl == settings.baseUrl.trim()
+        val nativeAdapter = if (settings.webSearchEnabled && !nativeSearchBlocked) {
+            AiSearch.nativeAdapter(settings)
+        } else {
+            null
         }
+        val useFallback = settings.webSearchEnabled &&
+            nativeAdapter == null &&
+            settings.bochaApiKey.isNotBlank()
 
         aiJob = viewModelScope.launch {
             try {
-                val reply = OpenAiClient.chat(state.settings, requestMessages)
+                var searchBackend: ChatSearchBackend? = null
+                var usedPlainFallback = nativeSearchBlocked && !useFallback
+                val completion: AiCompletion = when {
+                    nativeAdapter != null -> {
+                        try {
+                            val result = nativeAdapter.complete(
+                                settings = settings,
+                                messages = buildRequestMessages(
+                                    history = history,
+                                    context = current.aiContext,
+                                    nativeSearch = true
+                                )
+                            )
+                            if (result.usedWebSearch) {
+                                searchBackend = ChatSearchBackend.NATIVE
+                            }
+                            nativeSearchBlockedForBaseUrl = null
+                            _uiState.update { it.copy(webSearchIssue = null) }
+                            result
+                        } catch (e: AiException) {
+                            if (canFallbackAfterNativeFailure(e, settings)) {
+                                nativeSearchBlockedForBaseUrl = settings.baseUrl.trim()
+                                _uiState.update {
+                                    it.copy(webSearchIssue = nativeSearchIssueMessage(e, "已切换到博查搜索兜底"))
+                                }
+                                searchBackend = ChatSearchBackend.FALLBACK
+                                completeWithBochaFallback(settings, history, current.aiContext, token)
+                            } else if (shouldFallbackToPlainChat(e)) {
+                                nativeSearchBlockedForBaseUrl = settings.baseUrl.trim()
+                                _uiState.update {
+                                    it.copy(webSearchIssue = nativeSearchIssueMessage(e, "本次已改用普通对话回答，未使用联网搜索"))
+                                }
+                                usedPlainFallback = true
+                                OpenAiClient.chatCompletion(
+                                    settings,
+                                    buildRequestMessages(
+                                        history = history,
+                                        context = current.aiContext,
+                                        nativeSearch = false
+                                    )
+                                )
+                            } else {
+                                throw e
+                            }
+                        }
+                    }
+
+                    useFallback -> {
+                        searchBackend = ChatSearchBackend.FALLBACK
+                        completeWithBochaFallback(settings, history, current.aiContext, token)
+                    }
+
+                    else -> OpenAiClient.chatCompletion(
+                        settings,
+                        buildRequestMessages(
+                            history = history,
+                            context = current.aiContext,
+                            nativeSearch = false
+                        )
+                    )
+                }
                 if (token != aiRequestToken) return@launch
+                val parsedReply = CardActionProtocol.extract(
+                    content = completion.text,
+                    questionId = current.aiContext?.questionId,
+                    questionTitle = current.aiContext?.title.orEmpty(),
+                    deck = current.aiContext?.deck.orEmpty()
+                )
+                val visibleContent = parsedReply.text.ifBlank {
+                    if (parsedReply.actions.isNotEmpty()) {
+                        "已生成卡片操作建议，请确认是否应用。"
+                    } else {
+                        "（AI 没有返回可显示的文字）"
+                    }
+                }
+                val contentText = if (usedPlainFallback) {
+                    "$visibleContent\n\n（联网搜索暂不可用，本次回答未使用联网搜索。）"
+                } else {
+                    visibleContent
+                }
                 val assistantMessage = ChatMessage(
                     id = UUID.randomUUID().toString(),
                     role = ChatRole.ASSISTANT,
-                    content = reply.trim(),
-                    createdAt = System.currentTimeMillis()
+                    content = contentText,
+                    createdAt = System.currentTimeMillis(),
+                    sources = completion.sources,
+                    usedWebSearch = completion.usedWebSearch,
+                    searchBackend = searchBackend,
+                    cardActions = parsedReply.actions
                 )
-                _uiState.update { derive(it.copy(chat = it.chat + assistantMessage, aiLoading = false)) }
+                _uiState.update { currentState ->
+                    derive(
+                        appendSessionMessage(currentState, sessionKey, assistantMessage).copy(
+                            aiLoading = false,
+                            aiSearching = false
+                        )
+                    )
+                }
                 persistChat()
             } catch (e: CancellationException) {
                 if (token == aiRequestToken) {
-                    _uiState.update { derive(it.copy(aiLoading = false)) }
+                    _uiState.update { it.copy(aiLoading = false, aiSearching = false) }
                 }
                 throw e
             } catch (e: Exception) {
@@ -588,32 +922,136 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     isError = true,
                     createdAt = System.currentTimeMillis()
                 )
-                _uiState.update { derive(it.copy(chat = it.chat + errorMessage, aiLoading = false)) }
+                _uiState.update { currentState ->
+                    derive(
+                        appendSessionMessage(currentState, sessionKey, errorMessage).copy(
+                            aiLoading = false,
+                            aiSearching = false
+                        )
+                    )
+                }
                 persistChat()
             }
         }
     }
 
-    private fun buildSystemPrompt(context: AiQuestionContext?): String = buildString {
+    private fun canFallbackAfterNativeFailure(error: AiException, settings: AiSettings): Boolean {
+        if (!settings.webSearchEnabled || settings.bochaApiKey.isBlank()) return false
+        return shouldFallbackToPlainChat(error)
+    }
+
+    private fun shouldFallbackToPlainChat(error: AiException): Boolean {
+        val code = error.httpCode ?: return false
+        return code in NATIVE_SEARCH_FALLBACK_HTTP_CODES
+    }
+
+    private fun nativeSearchIssueMessage(error: AiException, action: String): String {
+        val raw = error.message?.replace(Regex("\\s+"), " ")?.take(200).orEmpty()
+        val detail = if (raw.isBlank()) "服务商拒绝了联网搜索请求" else raw
+        return "联网搜索暂不可用：$detail。$action。可在「设置 → AI 接口」关闭联网搜索，或到服务商控制台确认联网搜索已开通；配置博查 API Key 会自动兜底。"
+    }
+
+    private suspend fun completeWithBochaFallback(
+        settings: AiSettings,
+        history: List<ChatMessage>,
+        context: AiQuestionContext?,
+        token: Long
+    ): AiCompletion {
+        _uiState.update { it.copy(aiSearching = true) }
+        val results = try {
+            BochaSearchClient.search(
+                apiKey = settings.bochaApiKey,
+                query = buildWebSearchQuery(history, context),
+                count = FALLBACK_SEARCH_RESULT_COUNT
+            )
+        } finally {
+            if (token == aiRequestToken) {
+                _uiState.update { it.copy(aiSearching = false) }
+            }
+        }
+        if (results.isEmpty()) {
+            throw AiException("联网搜索没有找到可用结果。请换个问法，或在设置中关闭联网搜索后重试。")
+        }
+        val messages = buildRequestMessages(
+            history = history,
+            context = context,
+            nativeSearch = false,
+            fallbackResults = results
+        )
+        return AiCompletion(
+            text = OpenAiClient.chat(settings, messages).trim(),
+            sources = results.map { it.toSource() },
+            usedWebSearch = true
+        )
+    }
+
+    private fun buildRequestMessages(
+        history: List<ChatMessage>,
+        context: AiQuestionContext?,
+        nativeSearch: Boolean,
+        fallbackResults: List<WebSearchResult> = emptyList()
+    ): List<AiMessage> = buildList {
+        add(AiMessage("system", buildSystemPrompt(context, nativeSearch, fallbackResults)))
+        history.forEach { add(AiMessage(it.role.wire, it.content)) }
+    }
+
+    private fun buildSystemPrompt(
+        context: AiQuestionContext?,
+        nativeSearch: Boolean,
+        fallbackResults: List<WebSearchResult>
+    ): String = buildString {
         append("你是一位耐心、严谨的考试辅导老师。请使用简体中文回答。解释题目时先给出结论，再逐步推导，指出易错点和记忆方法。如果信息不足请明确说明，不要编造。")
+        append("\n\n")
+        append(MemoryCoach.RULES)
+        append("\n\n")
+        append(CardActionProtocol.PROMPT)
+        if (nativeSearch) {
+            append("\n\n你可以使用联网搜索工具。当问题涉及事实、定义、版本、时效、规范、官方用法，或需要核实的知识时，请先联网搜索；优先官方文档、标准组织、政府/高校等权威来源。回答中请保留真实检索到的来源链接；若检索不到可靠来源，请明确说明，再给出标注为“未经核实”的模型常识，不要编造来源或链接。")
+        }
         if (context != null) {
             append("\n\n以下是用户正在学习的题目和作答情况，请围绕它回答问题：\n")
             append(context.body)
         }
+        if (fallbackResults.isNotEmpty()) {
+            append("\n\n本次回答已通过联网搜索检索到以下资料。请优先依据这些资料作答，并在相关结论后用 [1]、[2] 等编号标注引用；只能引用下面列出的来源，不要编造链接。若资料不足以回答，请明确说明，不要基于猜测补全。")
+            fallbackResults.forEachIndexed { index, result ->
+                append("\n\n[${index + 1}] ${result.title.ifBlank { result.url }}")
+                if (result.siteName.isNotBlank()) append("（${result.siteName}）")
+                if (result.datePublished.isNotBlank()) append(" ${result.datePublished.take(10)}")
+                append("\nURL: ${result.url}")
+                val summary = result.summary.trim()
+                if (summary.isNotEmpty()) append("\n摘要：${summary.take(FALLBACK_SUMMARY_MAX_CHARS)}")
+            }
+        }
+    }
+
+    private fun buildWebSearchQuery(
+        history: List<ChatMessage>,
+        context: AiQuestionContext?
+    ): String {
+        val lastUser = history.lastOrNull { it.role == ChatRole.USER }?.content?.trim().orEmpty()
+        val title = context?.title?.trim().orEmpty()
+        val parts = buildList {
+            if (title.isNotBlank() && !lastUser.contains(title)) add(title)
+            if (lastUser.isNotBlank()) add(lastUser)
+        }
+        return parts.joinToString(" ").take(MAX_SEARCH_QUERY_CHARS).trim()
     }
 
     fun saveSettings(draft: AiSettings, testConnection: Boolean) {
+        nativeSearchBlockedForBaseUrl = null
         val normalized = draft.copy(
             baseUrl = draft.baseUrl.trim(),
             apiKey = draft.apiKey.trim(),
             model = draft.model.trim(),
-            dailyNewLimit = draft.dailyNewLimit.coerceIn(0, 500)
+            dailyNewLimit = draft.dailyNewLimit.coerceIn(0, 500),
+            bochaApiKey = draft.bochaApiKey.trim()
         )
         aiTestJob?.cancel()
         aiTestJob = null
         aiTestToken += 1
         _uiState.update {
-            derive(it.copy(settings = normalized, aiTest = AiTestState()))
+            derive(it.copy(settings = normalized, aiTest = AiTestState(), webSearchIssue = null))
         }
         repo.saveSettings(normalized)
         if (testConnection) {
@@ -677,5 +1115,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private const val TAG = "Tika"
         private const val SAMPLE_ASSET = "sample-questions.json"
         private const val MAX_IMPORT_BYTES = 20L * 1024L * 1024L
+        private const val FALLBACK_SEARCH_RESULT_COUNT = 5
+        private const val FALLBACK_SUMMARY_MAX_CHARS = 1000
+        private const val MAX_SEARCH_QUERY_CHARS = 400
+        private val NATIVE_SEARCH_FALLBACK_HTTP_CODES = setOf(400, 403, 404, 422)
     }
 }

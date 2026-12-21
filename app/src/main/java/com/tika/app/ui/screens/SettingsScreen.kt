@@ -37,6 +37,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.tika.app.ai.AiProvider
 import com.tika.app.ai.AiProviders
+import com.tika.app.ai.AiSearch
 import com.tika.app.model.AiSettings
 import com.tika.app.ui.AiTestState
 import com.tika.app.ui.AppUiState
@@ -110,7 +112,11 @@ fun SettingsScreen(
     }
     var limitError by remember(state.settings.dailyNewLimit) { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
+    var showBochaKey by remember { mutableStateOf(false) }
+    var webSearchEnabled by remember { mutableStateOf(state.settings.webSearchEnabled) }
+    var bochaKey by remember { mutableStateOf(state.settings.bochaApiKey) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    val searchCapability = AiSearch.capability(baseUrl.trim(), bochaKey)
 
     fun saveAiDraft(test: Boolean) {
         onSaveSettings(
@@ -118,7 +124,9 @@ fun SettingsScreen(
                 baseUrl = baseUrl.trim(),
                 apiKey = apiKey.trim(),
                 model = model.trim(),
-                dailyNewLimit = state.settings.dailyNewLimit
+                dailyNewLimit = state.settings.dailyNewLimit,
+                webSearchEnabled = webSearchEnabled,
+                bochaApiKey = bochaKey.trim()
             ),
             test
         )
@@ -295,6 +303,66 @@ fun SettingsScreen(
                         onCustom = { switchToCustomModel() }
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "联网搜索",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "优先使用模型服务商自带的搜索；服务商判定原生不可用或当前模型不支持时，使用博查 Web Search 兜底。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = webSearchEnabled,
+                        onCheckedChange = { webSearchEnabled = it }
+                    )
+                }
+                Text(
+                    text = if (searchCapability.native) {
+                        "当前服务商：${searchCapability.label}。${searchCapability.hint}"
+                    } else {
+                        searchCapability.hint
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (webSearchEnabled && !searchCapability.available) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                OutlinedTextField(
+                    value = bochaKey,
+                    onValueChange = { bochaKey = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("博查搜索 API Key（兜底）") },
+                    placeholder = { Text("sk-…，可选") },
+                    supportingText = {
+                        Text("原生搜索不可用或当前模型不支持时使用；保存在本机，不加密。")
+                    },
+                    visualTransformation = if (showBochaKey) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        TextButton(
+                            onClick = { showBochaKey = !showBochaKey },
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text(if (showBochaKey) "隐藏" else "显示")
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp)
+                )
                 Text(
                     text = "测试连接会向模型发送一条很短的消息，可能消耗少量 Token。接口需兼容 OpenAI /chat/completions。",
                     style = MaterialTheme.typography.bodySmall,
@@ -448,7 +516,7 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "AI 请求直接从手机发出，不经过任何中间服务器；API Key 保存在应用私有的 SharedPreferences 中，未额外加密。",
+                    text = "AI 与搜索请求直接从手机发出，不经过任何中间服务器；开启联网搜索时，问题会发送给当前模型服务商的原生搜索，或发送给博查搜索 API，搜索结果会随对话发送给模型。API Key 保存在应用私有的 SharedPreferences 中，未额外加密。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

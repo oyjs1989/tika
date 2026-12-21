@@ -265,7 +265,8 @@ fun DeckDetailScreen(
                 QuestionRow(
                     index = index,
                     question = question,
-                    progress = state.progress[question.id]
+                    progress = state.progress[question.id],
+                    memoryCue = state.memoryNotes[question.id]
                 )
             }
         }
@@ -348,7 +349,8 @@ private fun DeckStat(label: String, value: String, modifier: Modifier = Modifier
 private fun QuestionRow(
     index: Int,
     question: Question,
-    progress: CardProgress?
+    progress: CardProgress?,
+    memoryCue: String?
 ) {
     val now = System.currentTimeMillis()
     var expanded by remember(question.id) { mutableStateOf(false) }
@@ -450,6 +452,20 @@ private fun QuestionRow(
                         text = question.explanation,
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant
+                    )
+                }
+                if (!memoryCue.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "记忆提示",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.primary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = memoryCue,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurface
                     )
                 }
             }

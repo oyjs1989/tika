@@ -59,7 +59,7 @@ object AiProviders {
                 "doubao-seed-2-1-lite-260915",
                 "doubao-seed-2-1-turbo-260628"
             ),
-            note = "使用方舟 API Key；需先在方舟控制台开通对应模型。"
+            note = "使用方舟 API Key；需先在方舟控制台开通对应模型。DeepSeek 等模型可在「自定义模型 ID…」填写。"
         ),
         AiProvider(
             id = "zhipu",

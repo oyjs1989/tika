@@ -5,7 +5,6 @@ import com.tika.app.model.AiSettings
 import com.tika.app.model.BankState
 import com.tika.app.model.CardProgress
 import com.tika.app.model.ChatMessage
-import com.tika.app.model.ChatRole
 import com.tika.app.model.DailyStat
 import com.tika.app.model.Question
 import com.tika.app.model.QuestionType
@@ -38,7 +37,9 @@ class AppRepository(context: Context) {
         baseUrl = prefs.getString(KEY_BASE_URL, "") ?: "",
         apiKey = prefs.getString(KEY_API_KEY, "") ?: "",
         model = prefs.getString(KEY_MODEL, "") ?: "",
-        dailyNewLimit = prefs.getInt(KEY_DAILY_NEW_LIMIT, DEFAULT_NEW_LIMIT).coerceIn(0, 500)
+        dailyNewLimit = prefs.getInt(KEY_DAILY_NEW_LIMIT, DEFAULT_NEW_LIMIT).coerceIn(0, 500),
+        webSearchEnabled = prefs.getBoolean(KEY_WEB_SEARCH_ENABLED, true),
+        bochaApiKey = prefs.getString(KEY_BOCHA_API_KEY, "") ?: ""
     )
 
     fun saveSettings(settings: AiSettings) {
@@ -47,6 +48,8 @@ class AppRepository(context: Context) {
             .putString(KEY_API_KEY, settings.apiKey)
             .putString(KEY_MODEL, settings.model)
             .putInt(KEY_DAILY_NEW_LIMIT, settings.dailyNewLimit.coerceIn(0, 500))
+            .putBoolean(KEY_WEB_SEARCH_ENABLED, settings.webSearchEnabled)
+            .putString(KEY_BOCHA_API_KEY, settings.bochaApiKey)
             .apply()
     }
 
@@ -66,7 +69,7 @@ class AppRepository(context: Context) {
 
     fun saveState(state: BankState) {
         synchronized(writeLock) {
-            if (state.questions.isEmpty() && state.progress.isEmpty() && state.dailyStats.isEmpty()) {
+            if (state.questions.isEmpty() && state.progress.isEmpty() && state.dailyStats.isEmpty() && state.memoryNotes.isEmpty()) {
                 deleteWithBackup(stateFile)
             } else {
                 writeAtomic(stateFile, stateToJson(state).toString())
@@ -74,13 +77,13 @@ class AppRepository(context: Context) {
         }
     }
 
-    fun loadChat(): List<ChatMessage> {
+    fun loadChatSessions(): Map<String, List<ChatMessage>> {
         val candidates = listOf(chatFile, backupOf(chatFile)).filter { it.exists() }
-        if (candidates.isEmpty()) return emptyList()
+        if (candidates.isEmpty()) return emptyMap()
         var lastError: Exception? = null
         candidates.forEach { file ->
             try {
-                return parseChat(file.readText(Charsets.UTF_8))
+                return ChatSessionCodec.decode(file.readText(Charsets.UTF_8))
             } catch (e: Exception) {
                 lastError = e
             }
@@ -88,12 +91,13 @@ class AppRepository(context: Context) {
         throw StorageException("聊天记录文件损坏，无法读取", lastError)
     }
 
-    fun saveChat(messages: List<ChatMessage>) {
+    fun saveChatSessions(sessions: Map<String, List<ChatMessage>>) {
         synchronized(writeLock) {
-            if (messages.isEmpty()) {
+            val nonEmpty = sessions.filterValues { it.isNotEmpty() }
+            if (nonEmpty.isEmpty()) {
                 deleteWithBackup(chatFile)
             } else {
-                writeAtomic(chatFile, chatToJson(messages).toString())
+                writeAtomic(chatFile, ChatSessionCodec.encode(nonEmpty))
             }
         }
     }
@@ -139,7 +143,22 @@ class AppRepository(context: Context) {
                 )
             }
         }
-        return BankState(questions, progress, dailyStats)
+
+        val memoryNotes = mutableMapOf<String, String>()
+        root.optJSONObject("memoryNotes")?.let { objectValue ->
+            val keys = objectValue.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val note = objectValue.optString(id, "").trim()
+                if (note.isNotEmpty()) memoryNotes[id] = note
+            }
+        }
+        return BankState(
+            questions = questions,
+            progress = progress,
+            dailyStats = dailyStats,
+            memoryNotes = memoryNotes
+        )
     }
 
     private fun questionFromJson(obj: JSONObject): Question {
@@ -207,45 +226,18 @@ class AppRepository(context: Context) {
             })
         }
 
+        val memoryNotes = JSONObject()
+        state.memoryNotes.forEach { (id, note) ->
+            if (note.isNotBlank()) memoryNotes.put(id, note)
+        }
+
         return JSONObject().apply {
             put("version", 1)
             put("questions", questions)
             put("progress", progress)
             put("dailyStats", dailyStats)
+            put("memoryNotes", memoryNotes)
         }
-    }
-
-    private fun parseChat(text: String): List<ChatMessage> {
-        val root = JSONArray(text)
-        val messages = mutableListOf<ChatMessage>()
-        for (index in 0 until root.length()) {
-            val obj = root.optJSONObject(index) ?: continue
-            val role = ChatRole.fromWire(obj.optString("role")) ?: continue
-            val content = obj.optString("content", "")
-            if (content.isBlank()) continue
-            messages += ChatMessage(
-                id = obj.optString("id", "").ifBlank { "chat-$index" },
-                role = role,
-                content = content,
-                isError = obj.optBoolean("isError", false),
-                createdAt = obj.optLong("createdAt", 0L)
-            )
-        }
-        return messages
-    }
-
-    private fun chatToJson(messages: List<ChatMessage>): JSONArray {
-        val array = JSONArray()
-        messages.forEach { message ->
-            array.put(JSONObject().apply {
-                put("id", message.id)
-                put("role", message.role.wire)
-                put("content", message.content)
-                put("isError", message.isError)
-                put("createdAt", message.createdAt)
-            })
-        }
-        return array
     }
 
     private fun writeAtomic(target: File, text: String) {
@@ -295,6 +287,8 @@ class AppRepository(context: Context) {
         private const val KEY_API_KEY = "api_key"
         private const val KEY_MODEL = "model"
         private const val KEY_DAILY_NEW_LIMIT = "daily_new_limit"
+        private const val KEY_WEB_SEARCH_ENABLED = "web_search_enabled"
+        private const val KEY_BOCHA_API_KEY = "bocha_api_key"
         private const val DEFAULT_NEW_LIMIT = 20
     }
 }

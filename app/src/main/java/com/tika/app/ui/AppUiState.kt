@@ -7,6 +7,7 @@ import com.tika.app.model.AiSettings
 import com.tika.app.model.CardProgress
 import com.tika.app.model.ChatMessage
 import com.tika.app.model.DailyStat
+import com.tika.app.model.GENERAL_CHAT_SESSION
 import com.tika.app.model.Question
 
 enum class Tab {
@@ -16,7 +17,8 @@ enum class Tab {
 data class AiQuestionContext(
     val questionId: String,
     val title: String,
-    val body: String
+    val body: String,
+    val deck: String = ""
 )
 
 data class ReviewSession(
@@ -54,13 +56,18 @@ data class AppUiState(
     val questions: List<Question> = emptyList(),
     val progress: Map<String, CardProgress> = emptyMap(),
     val dailyStats: Map<String, DailyStat> = emptyMap(),
+    val memoryNotes: Map<String, String> = emptyMap(),
     val settings: AiSettings = AiSettings(),
     val chat: List<ChatMessage> = emptyList(),
+    val chatSessions: Map<String, List<ChatMessage>> = emptyMap(),
+    val chatSessionKey: String = GENERAL_CHAT_SESSION,
     val decks: List<DeckSummary> = emptyList(),
     val today: TodaySummary = TodaySummary(),
     val weekly: List<DayActivity> = emptyList(),
     val aiContext: AiQuestionContext? = null,
     val aiLoading: Boolean = false,
+    val aiSearching: Boolean = false,
+    val webSearchIssue: String? = null,
     val aiTest: AiTestState = AiTestState(),
     val tab: Tab = Tab.TODAY,
     val openDeck: String? = null,

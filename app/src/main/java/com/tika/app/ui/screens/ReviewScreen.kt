@@ -75,6 +75,7 @@ fun ReviewScreen(
     onPause: () -> Unit,
     onGrade: (String, Grade, Boolean?) -> Unit,
     onAskAi: (Question, Set<Int>, String, Boolean?) -> Unit,
+    onAskAiMemory: (Question, Set<Int>, String, Boolean?) -> Unit,
     onExit: () -> Unit,
     onRestart: () -> Unit,
     modifier: Modifier = Modifier
@@ -119,7 +120,8 @@ fun ReviewScreen(
                             question = question,
                             onPause = onPause,
                             onGrade = onGrade,
-                            onAskAi = onAskAi
+                            onAskAi = onAskAi,
+                            onAskAiMemory = onAskAiMemory
                         )
                     }
                 }
@@ -135,7 +137,8 @@ private fun QuestionStage(
     question: Question,
     onPause: () -> Unit,
     onGrade: (String, Grade, Boolean?) -> Unit,
-    onAskAi: (Question, Set<Int>, String, Boolean?) -> Unit
+    onAskAi: (Question, Set<Int>, String, Boolean?) -> Unit,
+    onAskAiMemory: (Question, Set<Int>, String, Boolean?) -> Unit
 ) {
     val type = question.type
     val options = question.displayOptions()
@@ -295,7 +298,9 @@ private fun QuestionStage(
                     selected = selected,
                     input = input,
                     answerCorrect = answerCorrect,
-                    onAskAi = onAskAi
+                    memoryCue = state.memoryNotes[question.id],
+                    onAskAi = onAskAi,
+                    onAskAiMemory = onAskAiMemory
                 )
             }
         }
@@ -481,7 +486,9 @@ private fun FeedbackBlock(
     selected: Set<Int>,
     input: String,
     answerCorrect: Boolean?,
-    onAskAi: (Question, Set<Int>, String, Boolean?) -> Unit
+    memoryCue: String?,
+    onAskAi: (Question, Set<Int>, String, Boolean?) -> Unit,
+    onAskAiMemory: (Question, Set<Int>, String, Boolean?) -> Unit
 ) {
     if (question.type.isObjective) {
         val isCorrect = answerCorrect == true
@@ -567,15 +574,41 @@ private fun FeedbackBlock(
         }
     }
 
-    FilledTonalButton(
-        onClick = { onAskAi(question, selected, input, answerCorrect) },
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(vertical = 12.dp)
-    ) {
-        Icon(TikaIcons.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("问 AI 这道题")
+    if (!memoryCue.isNullOrBlank()) {
+        TikaCard(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "记忆提示",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = memoryCue,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(
+            onClick = { onAskAi(question, selected, input, answerCorrect) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(vertical = 12.dp)
+        ) {
+            Icon(TikaIcons.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("问 AI 这道题")
+        }
+        FilledTonalButton(
+            onClick = { onAskAiMemory(question, selected, input, answerCorrect) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(vertical = 12.dp)
+        ) {
+            Text("用记忆法记住")
+        }
     }
 }
 
