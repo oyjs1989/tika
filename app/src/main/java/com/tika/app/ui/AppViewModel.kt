@@ -27,12 +27,15 @@ import com.tika.app.model.CardProgress
 import com.tika.app.model.ChatMessage
 import com.tika.app.model.ChatRole
 import com.tika.app.model.ChatSearchBackend
+import com.tika.app.model.DEFAULT_DAILY_NEW_LIMIT
 import com.tika.app.model.DailyStat
+import com.tika.app.model.DeckStudySettings
 import com.tika.app.model.GENERAL_CHAT_SESSION
 import com.tika.app.model.Question
 import com.tika.app.model.questionChatSessionKey
 import com.tika.app.model.QuestionType
 import com.tika.app.model.buildQuestionId
+import com.tika.app.model.normalizeTags
 import com.tika.app.parser.QuestionParser
 import com.tika.app.parser.TextDecoding
 import kotlinx.coroutines.CancellationException
@@ -75,15 +78,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val chatResult = withContext(Dispatchers.IO) { runCatching { repo.loadChatSessions() } }
             val warnings = mutableListOf<String>()
             bankResult.onSuccess { bank ->
+                val legacyLimit = _uiState.value.settings.dailyNewLimit
+                val migrateLimits = bank.deckSettings.isEmpty() &&
+                    bank.questions.isNotEmpty() &&
+                    legacyLimit != DEFAULT_DAILY_NEW_LIMIT
+                val migratedSettings = if (migrateLimits) {
+                    bank.questions.map { it.deck }.distinct().associateWith {
+                        DeckStudySettings(dailyNewLimit = legacyLimit)
+                    }
+                } else {
+                    bank.deckSettings
+                }
                 _uiState.update {
                     derive(
                         it.copy(
                             questions = bank.questions,
                             progress = bank.progress,
                             dailyStats = bank.dailyStats,
-                            memoryNotes = bank.memoryNotes
+                            memoryNotes = bank.memoryNotes,
+                            deckSettings = migratedSettings,
+                            settings = if (migrateLimits) {
+                                it.settings.copy(dailyNewLimit = DEFAULT_DAILY_NEW_LIMIT)
+                            } else {
+                                it.settings
+                            }
                         )
                     )
+                }
+                if (migrateLimits) {
+                    repo.saveSettings(_uiState.value.settings)
+                    persistBank()
                 }
             }.onFailure { error ->
                 warnings += "读取本地题库失败：${error.message ?: "未知错误"}"
@@ -116,11 +140,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             questions = state.questions,
             progress = state.progress,
             dailyStats = state.dailyStats,
-            dailyNewLimit = state.settings.dailyNewLimit,
+            deckSettings = state.deckSettings,
             now = now,
             zone = zone
         )
-        val decks = StudyPlanner.deckSummaries(state.questions, state.progress, now)
+        val decks = StudyPlanner.deckSummaries(
+            questions = state.questions,
+            progress = state.progress,
+            now = now,
+            deckSettings = state.deckSettings,
+            zone = zone
+        )
         val weekly = StudyPlanner.weeklyActivity(state.dailyStats, now, zone)
         return state.copy(decks = decks, today = today, weekly = weekly)
     }
@@ -151,7 +181,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 questions = snapshot.questions,
                                 progress = snapshot.progress,
                                 dailyStats = snapshot.dailyStats,
-                                memoryNotes = snapshot.memoryNotes
+                                memoryNotes = snapshot.memoryNotes,
+                                deckSettings = snapshot.deckSettings
                             )
                         )
                     }.onFailure { Log.e(TAG, "保存题库失败", it) }
@@ -232,8 +263,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // 复习
     // ---------------------------------------------------------------------
 
-    fun startReview(deck: String? = null) {
+    fun startReview(deck: String? = null, tag: String? = null) {
         val current = _uiState.value
+        val cleanTag = tag?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
         val originTab = when {
             deck != null && current.tab == Tab.DECKS -> Tab.DECKS
             current.tab == Tab.AI -> current.session?.returnTab ?: Tab.TODAY
@@ -244,15 +276,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             null
         }
-        startReviewInternal(deck, originTab, originDeck)
+        startReviewInternal(deck, cleanTag, originTab, originDeck)
     }
 
     fun restartReview() {
         val session = _uiState.value.session ?: return
-        startReviewInternal(session.deck, session.returnTab, session.returnDeck)
+        startReviewInternal(session.deck, session.tag, session.returnTab, session.returnDeck)
     }
 
-    private fun startReviewInternal(deck: String?, returnTab: Tab, returnDeck: String?) {
+    private fun startReviewInternal(
+        deck: String?,
+        tag: String?,
+        returnTab: Tab,
+        returnDeck: String?
+    ) {
         val current = _uiState.value
         if (current.questions.isEmpty()) {
             _uiState.update { it.copy(message = "题库为空，请先导入题目") }
@@ -262,19 +299,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val queue = StudyPlanner.buildQueue(
             questions = current.questions,
             progress = current.progress,
-            dailyNewLimit = current.settings.dailyNewLimit,
+            deckSettings = current.deckSettings,
             deck = deck,
             now = now,
             zone = zone,
-            shuffleSeed = now xor (current.questions.size.toLong() shl 16)
+            shuffleSeed = now xor (current.questions.size.toLong() shl 16),
+            tag = tag
         )
+        val groups = StudyPlanner.buildGroups(queue, current.questions, current.deckSettings)
         if (queue.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    message = if (deck != null) {
-                        "牌组「$deck」当前没有可复习的题目"
-                    } else {
-                        "当前没有到期的题目，明天再来或调高每日新题上限"
+                    message = when {
+                        deck != null && tag != null -> "牌组「$deck」的标签 #$tag 当前没有可复习的题目"
+                        deck != null -> "牌组「$deck」当前没有可复习的题目"
+                        else -> "当前没有到期的题目，明天再来或调高对应牌组的每日新题上限"
                     }
                 )
             }
@@ -285,7 +324,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     session = ReviewSession(
                         deck = deck,
-                        queue = queue,
+                        groups = groups,
+                        tag = tag,
                         startedAt = now,
                         returnTab = returnTab,
                         returnDeck = returnDeck
@@ -359,12 +399,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             )
 
-        // 重来 / 学习步中的困难卡会在本轮末尾再次出现，更接近 Anki 的学习节奏。
+        // 重来 / 学习步中的困难卡回到当前组末尾；整组通过后才进入下一组。
         val reinsert = grade == Grade.AGAIN || (grade == Grade.HARD && updated.intervalDays < 1.0)
-        val queue = if (reinsert) session.queue + questionId else session.queue
-        val updatedSession = session.copy(
-            queue = queue,
-            index = session.index + 1,
+        val advanced = session.advance(questionId, reinsert)
+        val updatedSession = advanced.copy(
             graded = session.graded + 1,
             objectiveAnswered = session.objectiveAnswered + if (objective) 1 else 0,
             objectiveCorrect = session.objectiveCorrect + if (objective && correctForStats) 1 else 0
@@ -489,7 +527,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val removedIds = current.questions.filter { it.deck == name }.map { it.id }.toSet()
         if (removedIds.isEmpty()) return
         val removedSessionKeys = removedIds.map(::questionChatSessionKey).toSet()
-        val sessionAffected = current.session?.queue?.any { it in removedIds } == true
+        val sessionAffected = current.session?.allIds?.any { it in removedIds } == true
         _uiState.update { state ->
             val remainingSessions = state.chatSessions.filterKeys { key -> key !in removedSessionKeys }
             val contextRemoved = state.aiContext?.questionId in removedIds
@@ -505,6 +543,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     questions = state.questions.filterNot { question -> question.deck == name },
                     progress = state.progress.filterKeys { id -> id !in removedIds },
                     memoryNotes = state.memoryNotes.filterKeys { id -> id !in removedIds },
+                    deckSettings = state.deckSettings - name,
                     chatSessions = remainingSessions,
                     chatSessionKey = nextSessionKey,
                     chat = nextChat,
@@ -524,7 +563,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value
         val ids = current.questions.filter { it.deck == name }.map { it.id }.toSet()
         if (ids.isEmpty()) return
-        val sessionAffected = current.session?.queue?.any { it in ids } == true
+        val sessionAffected = current.session?.allIds?.any { it in ids } == true
         _uiState.update {
             derive(
                 it.copy(
@@ -532,6 +571,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     session = if (sessionAffected) null else it.session,
                     showReview = if (sessionAffected) false else it.showReview,
                     message = "已重置「$name」的学习进度"
+                )
+            )
+        }
+        persistBank()
+    }
+
+    /** 手动修改一张卡片的标签；空列表表示清空标签。 */
+    fun updateQuestionTags(questionId: String, rawTags: List<String>) {
+        val current = _uiState.value
+        if (current.questions.none { it.id == questionId }) return
+        val tags = normalizeTags(rawTags)
+        _uiState.update { state ->
+            derive(
+                state.copy(
+                    questions = state.questions.map { question ->
+                        if (question.id == questionId) question.copy(tags = tags) else question
+                    },
+                    message = if (tags.isEmpty()) "已清空标签" else "标签已保存"
+                )
+            )
+        }
+        persistBank()
+    }
+
+    /** 保存单个牌组自己的学习设置（每组卡片数、每日新题上限）。 */
+    fun updateDeckSettings(deck: String, settings: DeckStudySettings) {
+        if (deck.isBlank()) return
+        val normalized = settings.normalized()
+        _uiState.update {
+            derive(
+                it.copy(
+                    deckSettings = it.deckSettings + (deck to normalized),
+                    message = "已保存「$deck」的学习设置"
                 )
             )
         }
@@ -552,6 +624,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     progress = emptyMap(),
                     dailyStats = emptyMap(),
                     memoryNotes = emptyMap(),
+                    deckSettings = emptyMap(),
                     chat = emptyList(),
                     chatSessions = emptyMap(),
                     chatSessionKey = GENERAL_CHAT_SESSION,

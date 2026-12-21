@@ -2,7 +2,9 @@ package com.tika.app.engine
 
 import com.tika.app.model.CardProgress
 import com.tika.app.model.DailyStat
+import com.tika.app.model.DeckStudySettings
 import com.tika.app.model.Question
+import com.tika.app.model.settingsFor
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -14,7 +16,8 @@ data class DeckSummary(
     val total: Int,
     val due: Int,
     val new: Int,
-    val mastered: Int
+    val mastered: Int,
+    val newRemaining: Int = 0
 )
 
 data class TodaySummary(
@@ -51,19 +54,21 @@ object StudyPlanner {
     }
 
     /**
-     * 先安排已到期复习卡，再按每日新题上限加入新卡。
+     * 先安排已到期复习卡，再按每个牌组自己的每日新题上限加入新卡。
      * 返回卡片 ID 队列，顺序稳定，便于测试。
      */
     fun buildQueue(
         questions: List<Question>,
         progress: Map<String, CardProgress>,
-        dailyNewLimit: Int,
+        deckSettings: Map<String, DeckStudySettings>,
         deck: String?,
         now: Long,
         zone: ZoneId = ZoneId.systemDefault(),
-        shuffleSeed: Long = now
+        shuffleSeed: Long = now,
+        tag: String? = null
     ): List<String> {
-        val scoped = if (deck == null) questions else questions.filter { it.deck == deck }
+        val deckScoped = if (deck == null) questions else questions.filter { it.deck == deck }
+        val scoped = deckScoped.filter { tag == null || tag in it.tags }
         val due = scoped
             .mapNotNull { question ->
                 val item = progress[question.id]
@@ -72,29 +77,78 @@ object StudyPlanner {
             .sortedWith(compareBy<Pair<String, Long>> { it.second }.thenBy { it.first })
             .map { it.first }
 
-        val remainingNew = (dailyNewLimit - newIntroducedOn(progress.values, now, zone)).coerceAtLeast(0)
+        val newQuota = deckScoped
+            .map { it.deck }
+            .distinct()
+            .associateWith { deckName ->
+                val items = deckScoped.filter { it.deck == deckName }
+                val introduced = newIntroducedOn(
+                    items.mapNotNull { progress[it.id] },
+                    now,
+                    zone
+                )
+                (deckSettings.settingsFor(deckName).dailyNewLimit - introduced).coerceAtLeast(0)
+            }
+            .toMutableMap()
+
         val newCards = scoped
             .filter { question -> Scheduler.isNew(progress[question.id]) }
             .shuffled(Random(shuffleSeed))
-            .take(remainingNew)
-            .map { it.id }
+            .mapNotNull { question ->
+                val remaining = newQuota[question.deck] ?: 0
+                if (remaining > 0) {
+                    newQuota[question.deck] = remaining - 1
+                    question.id
+                } else {
+                    null
+                }
+            }
 
         return due + newCards
+    }
+
+    /**
+     * 把一次复习的卡片队列按牌组和各自「每组卡片数」切成小组。
+     * 同一牌组的相对顺序保持不变；不同牌组的组不会混在一起。
+     */
+    fun buildGroups(
+        queue: List<String>,
+        questions: List<Question>,
+        deckSettings: Map<String, DeckStudySettings>
+    ): List<List<String>> {
+        if (queue.isEmpty()) return emptyList()
+        val deckById = questions.associate { it.id to it.deck }
+        val byDeck = LinkedHashMap<String, MutableList<String>>()
+        queue.forEach { id ->
+            val deckName = deckById[id] ?: return@forEach
+            byDeck.getOrPut(deckName) { mutableListOf() }.add(id)
+        }
+        return byDeck.flatMap { (deckName, ids) ->
+            ids.chunked(deckSettings.settingsFor(deckName).groupSize)
+        }
     }
 
     fun deckSummaries(
         questions: List<Question>,
         progress: Map<String, CardProgress>,
-        now: Long
+        now: Long,
+        deckSettings: Map<String, DeckStudySettings> = emptyMap(),
+        zone: ZoneId = ZoneId.systemDefault()
     ): List<DeckSummary> =
         questions.groupBy { it.deck }.map { (name, items) ->
             val itemsProgress = items.map { progress[it.id] }
+            val newCount = itemsProgress.count { Scheduler.isNew(it) }
+            val introducedToday = newIntroducedOn(itemsProgress.filterNotNull(), now, zone)
+            val newRemaining = (deckSettings.settingsFor(name).dailyNewLimit - introducedToday)
+                .coerceAtLeast(0)
+                .coerceAtMost(newCount)
             DeckSummary(
                 name = name,
                 total = items.size,
                 due = itemsProgress.count { Scheduler.isDue(it, now) },
-                new = itemsProgress.count { Scheduler.isNew(it) },
-                mastered = itemsProgress.count { Scheduler.isMastered(it) }
+                new = newCount,
+                mastered = itemsProgress.count { Scheduler.isMastered(it) },
+                newRemaining = newRemaining
             )
         }
 
@@ -115,13 +169,12 @@ object StudyPlanner {
         questions: List<Question>,
         progress: Map<String, CardProgress>,
         dailyStats: Map<String, DailyStat>,
-        dailyNewLimit: Int,
+        deckSettings: Map<String, DeckStudySettings>,
         now: Long,
         zone: ZoneId
     ): TodaySummary {
-        val newRaw = questions.count { Scheduler.isNew(progress[it.id]) }
-        val introduced = newIntroducedOn(progress.values, now, zone)
-        val newRemaining = (dailyNewLimit - introduced).coerceAtLeast(0).coerceAtMost(newRaw)
+        val summaries = deckSummaries(questions, progress, now, deckSettings, zone)
+        val newRemaining = summaries.sumOf { it.newRemaining }
         val dueReviews = questions.count { Scheduler.isDue(progress[it.id], now) }
         val today = dailyStats[todayKey(now, zone)] ?: DailyStat()
         return TodaySummary(

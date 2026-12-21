@@ -81,5 +81,7 @@ data class BankState(
     val progress: Map<String, CardProgress> = emptyMap(),
     val dailyStats: Map<String, DailyStat> = emptyMap(),
     /** 按题目 ID 保存的记忆提示；独立于题目导入内容，重新导入题目时不会丢失。 */
-    val memoryNotes: Map<String, String> = emptyMap()
+    val memoryNotes: Map<String, String> = emptyMap(),
+    /** 每个牌组自己的学习设置；没有登记的牌组使用默认值。 */
+    val deckSettings: Map<String, DeckStudySettings> = emptyMap()
 )

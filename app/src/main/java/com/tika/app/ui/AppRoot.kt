@@ -168,11 +168,13 @@ fun AppRoot(
                                 state = state,
                                 deckName = deckName,
                                 onBack = viewModel::closeDeck,
-                                onStartReview = { deck -> viewModel.startReview(deck) },
+                                onStartReview = { deck, tag -> viewModel.startReview(deck, tag) },
                                 onResumeReview = viewModel::resumeReview,
                                 onEndReview = viewModel::discardReview,
                                 onResetProgress = viewModel::resetDeckProgress,
                                 onDeleteDeck = viewModel::deleteDeck,
+                                onUpdateDeckSettings = viewModel::updateDeckSettings,
+                                onUpdateQuestionTags = viewModel::updateQuestionTags,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {

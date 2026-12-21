@@ -2,6 +2,7 @@ package com.tika.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,17 +19,21 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,36 +48,59 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tika.app.engine.QuestionGrader
 import com.tika.app.engine.Scheduler
+import com.tika.app.engine.StudyPlanner
 import com.tika.app.model.CardProgress
+import com.tika.app.model.DeckStudySettings
+import com.tika.app.model.MAX_DAILY_NEW_LIMIT
+import com.tika.app.model.MAX_GROUP_SIZE
 import com.tika.app.model.Question
+import com.tika.app.model.parseTagInput
+import com.tika.app.model.settingsFor
 import com.tika.app.ui.AppUiState
 import com.tika.app.ui.components.Pill
 import com.tika.app.ui.components.ResumeReviewBanner
 import com.tika.app.ui.components.TikaCard
 import com.tika.app.ui.components.TypePill
 import com.tika.app.ui.theme.DeckPalette
+import java.time.ZoneId
 
 @Composable
 fun DeckDetailScreen(
     state: AppUiState,
     deckName: String,
     onBack: () -> Unit,
-    onStartReview: (String) -> Unit,
+    onStartReview: (String, String?) -> Unit,
     onResumeReview: () -> Unit,
     onEndReview: () -> Unit,
     onResetProgress: (String) -> Unit,
     onDeleteDeck: (String) -> Unit,
+    onUpdateDeckSettings: (String, DeckStudySettings) -> Unit,
+    onUpdateQuestionTags: (String, List<String>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val deck = state.decks.firstOrNull { it.name == deckName }
     val questions = state.questions.filter { it.deck == deckName }
     val pausedSession = state.session?.takeIf { !it.finished }
+    val deckSettings = state.deckSettings.settingsFor(deckName)
+    var selectedTag by remember(deckName) { mutableStateOf<String?>(null) }
+    var editingTagsQuestion by remember(deckName) { mutableStateOf<Question?>(null) }
+    val tagCounts = questions
+        .flatMap { it.tags }
+        .groupingBy { it }
+        .eachCount()
+        .toList()
+        .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+    val activeTag = selectedTag?.takeIf { tag -> tagCounts.any { it.first == tag } }
+    val visibleQuestions = if (activeTag == null) questions else questions.filter { activeTag in it.tags }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
+    var showGroupDialog by remember { mutableStateOf(false) }
+    var showLimitDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -117,15 +145,34 @@ fun DeckDetailScreen(
         }
 
         val pausedHere = pausedSession != null && pausedSession.deck == deckName
-        val availableNow = deck.due + minOf(deck.new, state.today.newRemaining)
+        val now = System.currentTimeMillis()
+        val availableNow = if (activeTag == null) {
+            deck.due + deck.newRemaining
+        } else {
+            StudyPlanner.buildQueue(
+                questions = questions,
+                progress = state.progress,
+                deckSettings = state.deckSettings,
+                deck = deckName,
+                now = now,
+                zone = ZoneId.systemDefault(),
+                tag = activeTag
+            ).size
+        }
         val startLabel = when {
             pausedHere -> "继续本牌组复习"
             pausedSession != null -> "先处理上次复习"
+            availableNow == 0 && activeTag != null -> "标签 #$activeTag 没有可复习的题目"
             availableNow == 0 -> "当前没有可复习的题目"
+            activeTag != null -> "开始复习 · #$activeTag"
             else -> "开始本牌组复习"
         }
         val startEnabled = if (pausedSession != null) pausedHere else availableNow > 0
-        val startAction: () -> Unit = if (pausedHere) onResumeReview else { { onStartReview(deckName) } }
+        val startAction: () -> Unit = if (pausedHere) {
+            onResumeReview
+        } else {
+            { onStartReview(deckName, activeTag) }
+        }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -211,7 +258,7 @@ fun DeckDetailScreen(
                     if (pausedSession == null && availableNow == 0) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "暂时没有到期题目，或今天的新题额度已经用完。可以明天再来，也可以在设置里调高每日新题上限。",
+                            text = "暂时没有到期题目，或这个牌组今天的新题额度已经用完。可以明天再来，也可以在下方调高本牌组的每日新题上限。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -237,6 +284,83 @@ fun DeckDetailScreen(
                 }
             }
 
+            if (tagCounts.isNotEmpty()) {
+                item(key = "tag-filter") {
+                    TikaCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "按标签筛选",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (activeTag != null) {
+                                    Text(
+                                        text = "${visibleQuestions.size} 张",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = activeTag == null,
+                                    onClick = { selectedTag = null },
+                                    label = { Text("全部 ${questions.size}") }
+                                )
+                                tagCounts.forEach { (tag, count) ->
+                                    FilterChip(
+                                        selected = activeTag == tag,
+                                        onClick = {
+                                            selectedTag = if (activeTag == tag) null else tag
+                                        },
+                                        label = { Text("#$tag $count") }
+                                    )
+                                }
+                            }
+                            if (activeTag != null) {
+                                Text(
+                                    text = "只显示带 #$activeTag 的题目；点「开始复习」也只复习这些题目。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "deck-settings") {
+                TikaCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "本牌组学习设置",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        DeckSettingRow(
+                            label = "每组卡片数",
+                            description = "重来 / 困难在本组内出现，全部通过后进入下一组",
+                            value = "${deckSettings.groupSize} 张",
+                            onEdit = { showGroupDialog = true }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DeckSettingRow(
+                            label = "每日新题上限",
+                            description = "只影响本牌组；0 表示当天不安排新题",
+                            value = "${deckSettings.dailyNewLimit} 张",
+                            onEdit = { showLimitDialog = true }
+                        )
+                    }
+                }
+            }
+
             item(key = "questions-header") {
                 Row(
                     modifier = Modifier
@@ -245,7 +369,7 @@ fun DeckDetailScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "题目",
+                        text = if (activeTag != null) "题目 · #$activeTag" else "题目",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.weight(1f)
@@ -259,14 +383,15 @@ fun DeckDetailScreen(
             }
 
             itemsIndexed(
-                items = questions,
+                items = visibleQuestions,
                 key = { _, question -> question.id }
             ) { index, question ->
                 QuestionRow(
                     index = index,
                     question = question,
                     progress = state.progress[question.id],
-                    memoryCue = state.memoryNotes[question.id]
+                    memoryCue = state.memoryNotes[question.id],
+                    onEditTags = { editingTagsQuestion = question }
                 )
             }
         }
@@ -326,6 +451,190 @@ fun DeckDetailScreen(
             }
         )
     }
+
+    if (showGroupDialog) {
+        NumberSettingDialog(
+            title = "每组卡片数",
+            description = "本牌组每组多少张卡片；默认 5 张。重来 / 困难会回到当前组末尾，整组通过后才进入下一组。",
+            initialValue = deckSettings.groupSize,
+            range = 1..MAX_GROUP_SIZE,
+            onDismiss = { showGroupDialog = false },
+            onConfirm = { value ->
+                showGroupDialog = false
+                onUpdateDeckSettings(deckName, deckSettings.copy(groupSize = value))
+            }
+        )
+    }
+
+    if (showLimitDialog) {
+        NumberSettingDialog(
+            title = "每日新题上限",
+            description = "只影响本牌组；0 表示当天不安排新题。默认 20 张，最多 $MAX_DAILY_NEW_LIMIT 张。",
+            initialValue = deckSettings.dailyNewLimit,
+            range = 0..MAX_DAILY_NEW_LIMIT,
+            onDismiss = { showLimitDialog = false },
+            onConfirm = { value ->
+                showLimitDialog = false
+                onUpdateDeckSettings(deckName, deckSettings.copy(dailyNewLimit = value))
+            }
+        )
+    }
+
+    editingTagsQuestion?.let { question ->
+        TagEditDialog(
+            title = question.stem,
+            initialTags = question.tags,
+            onDismiss = { editingTagsQuestion = null },
+            onConfirm = { tags ->
+                editingTagsQuestion = null
+                onUpdateQuestionTags(question.id, tags)
+            }
+        )
+    }
+}
+
+@Composable
+private fun TagEditDialog(
+    title: String,
+    initialTags: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit
+) {
+    var text by remember(initialTags) { mutableStateOf(initialTags.joinToString("\n")) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑标签", style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "每行一个标签，也可用逗号、分号分隔；开头的 # 会自动去掉。留空保存即清空标签。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("标签") },
+                    placeholder = { Text("例题\n知识点\n难记") },
+                    minLines = 4,
+                    maxLines = 8,
+                    shape = RoundedCornerShape(14.dp)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(parseTagInput(text)) }) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun DeckSettingRow(
+    label: String,
+    description: String,
+    value: String,
+    onEdit: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+        TextButton(onClick = onEdit) {
+            Text("修改")
+        }
+    }
+}
+
+@Composable
+private fun NumberSettingDialog(
+    title: String,
+    description: String,
+    initialValue: Int,
+    range: IntRange,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    var text by remember(initialValue) { mutableStateOf(initialValue.toString()) }
+    var error by remember(initialValue) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        error = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = error,
+                    label = { Text("数量") },
+                    supportingText = {
+                        if (error) {
+                            Text(
+                                text = "请输入 ${range.first}–${range.last} 的整数",
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val value = text.trim().toIntOrNull()
+                    if (value == null || value !in range) {
+                        error = true
+                    } else {
+                        onConfirm(value)
+                    }
+                }
+            ) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 @Composable
@@ -350,7 +659,8 @@ private fun QuestionRow(
     index: Int,
     question: Question,
     progress: CardProgress?,
-    memoryCue: String?
+    memoryCue: String?,
+    onEditTags: () -> Unit
 ) {
     val now = System.currentTimeMillis()
     var expanded by remember(question.id) { mutableStateOf(false) }
@@ -468,6 +778,30 @@ private fun QuestionRow(
                         color = scheme.onSurface
                     )
                 }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "标签",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onEditTags,
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Text(if (question.tags.isEmpty()) "添加标签" else "编辑标签")
+                    }
+                }
+                Text(
+                    text = if (question.tags.isEmpty()) {
+                        "暂无标签"
+                    } else {
+                        question.tags.joinToString("  ") { "#$it" }
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (question.tags.isEmpty()) scheme.onSurfaceVariant else scheme.onSurface
+                )
             }
         }
     }

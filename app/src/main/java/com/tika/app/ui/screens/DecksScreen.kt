@@ -99,7 +99,7 @@ fun DecksScreen(
                 }
                 item(key = "hint") {
                     Text(
-                        text = "每天最多安排 ${state.settings.dailyNewLimit} 张新题，可在「设置」中调整。",
+                        text = "每个牌组可在详情里单独设置「每组卡片数」和「每日新题上限」。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp)

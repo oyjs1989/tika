@@ -5,7 +5,10 @@ import com.tika.app.model.AiSettings
 import com.tika.app.model.BankState
 import com.tika.app.model.CardProgress
 import com.tika.app.model.ChatMessage
+import com.tika.app.model.DEFAULT_DAILY_NEW_LIMIT
+import com.tika.app.model.DEFAULT_GROUP_SIZE
 import com.tika.app.model.DailyStat
+import com.tika.app.model.DeckStudySettings
 import com.tika.app.model.Question
 import com.tika.app.model.QuestionType
 import org.json.JSONArray
@@ -69,7 +72,13 @@ class AppRepository(context: Context) {
 
     fun saveState(state: BankState) {
         synchronized(writeLock) {
-            if (state.questions.isEmpty() && state.progress.isEmpty() && state.dailyStats.isEmpty() && state.memoryNotes.isEmpty()) {
+            if (
+                state.questions.isEmpty() &&
+                state.progress.isEmpty() &&
+                state.dailyStats.isEmpty() &&
+                state.memoryNotes.isEmpty() &&
+                state.deckSettings.isEmpty()
+            ) {
                 deleteWithBackup(stateFile)
             } else {
                 writeAtomic(stateFile, stateToJson(state).toString())
@@ -153,11 +162,24 @@ class AppRepository(context: Context) {
                 if (note.isNotEmpty()) memoryNotes[id] = note
             }
         }
+        val deckSettings = mutableMapOf<String, DeckStudySettings>()
+        root.optJSONObject("deckSettings")?.let { objectValue ->
+            val keys = objectValue.keys()
+            while (keys.hasNext()) {
+                val deck = keys.next()
+                val item = objectValue.optJSONObject(deck) ?: continue
+                deckSettings[deck] = DeckStudySettings(
+                    groupSize = item.optInt("groupSize", DEFAULT_GROUP_SIZE),
+                    dailyNewLimit = item.optInt("dailyNewLimit", DEFAULT_DAILY_NEW_LIMIT)
+                ).normalized()
+            }
+        }
         return BankState(
             questions = questions,
             progress = progress,
             dailyStats = dailyStats,
-            memoryNotes = memoryNotes
+            memoryNotes = memoryNotes,
+            deckSettings = deckSettings
         )
     }
 
@@ -231,12 +253,22 @@ class AppRepository(context: Context) {
             if (note.isNotBlank()) memoryNotes.put(id, note)
         }
 
+        val deckSettings = JSONObject()
+        state.deckSettings.forEach { (deck, settings) ->
+            val normalized = settings.normalized()
+            deckSettings.put(deck, JSONObject().apply {
+                put("groupSize", normalized.groupSize)
+                put("dailyNewLimit", normalized.dailyNewLimit)
+            })
+        }
+
         return JSONObject().apply {
             put("version", 1)
             put("questions", questions)
             put("progress", progress)
             put("dailyStats", dailyStats)
             put("memoryNotes", memoryNotes)
+            put("deckSettings", deckSettings)
         }
     }
 

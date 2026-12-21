@@ -4,6 +4,7 @@ import com.tika.app.engine.Scheduler
 import com.tika.app.engine.StudyPlanner
 import com.tika.app.model.CardProgress
 import com.tika.app.model.DailyStat
+import com.tika.app.model.DeckStudySettings
 import com.tika.app.model.Question
 import com.tika.app.model.QuestionType
 import org.junit.Assert.assertEquals
@@ -19,12 +20,13 @@ class StudyPlannerTest {
     private val zone = ZoneId.of("UTC")
     private val today = LocalDate.ofInstant(Instant.ofEpochMilli(now), zone)
 
-    private fun q(id: String, deck: String = "A") = Question(
+    private fun q(id: String, deck: String = "A", tags: List<String> = emptyList()) = Question(
         id = id,
         deck = deck,
         type = QuestionType.FILL,
         stem = "题目 $id",
-        answerText = "答案"
+        answerText = "答案",
+        tags = tags
     )
 
     private fun reviewed(
@@ -51,10 +53,14 @@ class StudyPlannerTest {
             "q1" to reviewed("q1", dueAt = now - 1_000),
             "q2" to reviewed("q2", dueAt = now + 1_000)
         )
+        val twoEach = mapOf(
+            "A" to DeckStudySettings(dailyNewLimit = 2),
+            "B" to DeckStudySettings(dailyNewLimit = 2)
+        )
         val queue = StudyPlanner.buildQueue(
             questions = questions,
             progress = progress,
-            dailyNewLimit = 2,
+            deckSettings = twoEach,
             deck = null,
             now = now,
             zone = zone,
@@ -66,13 +72,21 @@ class StudyPlannerTest {
         assertFalse(queue.contains("q2"))
         assertEquals(
             queue,
-            StudyPlanner.buildQueue(questions, progress, 2, null, now, zone, shuffleSeed = 7)
+            StudyPlanner.buildQueue(questions, progress, twoEach, null, now, zone, shuffleSeed = 7)
         )
 
-        val deckA = StudyPlanner.buildQueue(questions, progress, 2, "A", now, zone, shuffleSeed = 7)
+        val deckA = StudyPlanner.buildQueue(questions, progress, twoEach, "A", now, zone, shuffleSeed = 7)
         assertEquals(listOf("q1", "q3"), deckA)
 
-        val noNew = StudyPlanner.buildQueue(questions, progress, 0, null, now, zone, shuffleSeed = 7)
+        val noNew = StudyPlanner.buildQueue(
+            questions,
+            progress,
+            mapOf("A" to DeckStudySettings(dailyNewLimit = 0), "B" to DeckStudySettings(dailyNewLimit = 0)),
+            null,
+            now,
+            zone,
+            shuffleSeed = 7
+        )
         assertEquals(listOf("q1"), noNew)
     }
 
@@ -83,7 +97,7 @@ class StudyPlannerTest {
             "q1" to reviewed("q1", dueAt = now - 1_000),
             "q2" to reviewed("q2", dueAt = now - 5_000)
         )
-        val queue = StudyPlanner.buildQueue(questions, progress, 0, null, now, zone, shuffleSeed = 1)
+        val queue = StudyPlanner.buildQueue(questions, progress, emptyMap(), null, now, zone, shuffleSeed = 1)
         assertEquals(listOf("q2", "q1"), queue)
     }
 
@@ -106,10 +120,26 @@ class StudyPlannerTest {
             )
             )
 
-        val noSlots = StudyPlanner.buildQueue(questions, introduced, 1, null, now, zone, shuffleSeed = 7)
+        val noSlots = StudyPlanner.buildQueue(
+            questions,
+            introduced,
+            mapOf("A" to DeckStudySettings(dailyNewLimit = 1), "B" to DeckStudySettings(dailyNewLimit = 0)),
+            null,
+            now,
+            zone,
+            shuffleSeed = 7
+        )
         assertEquals(listOf("q1"), noSlots)
 
-        val oneSlot = StudyPlanner.buildQueue(questions, introduced, 2, null, now, zone, shuffleSeed = 7)
+        val oneSlot = StudyPlanner.buildQueue(
+            questions,
+            introduced,
+            mapOf("A" to DeckStudySettings(dailyNewLimit = 1), "B" to DeckStudySettings(dailyNewLimit = 1)),
+            null,
+            now,
+            zone,
+            shuffleSeed = 7
+        )
         assertEquals(listOf("q1", "q4"), oneSlot)
     }
 
@@ -161,7 +191,7 @@ class StudyPlannerTest {
             questions = questions,
             progress = progress,
             dailyStats = stats,
-            dailyNewLimit = 2,
+            deckSettings = mapOf("A" to DeckStudySettings(dailyNewLimit = 2)),
             now = now,
             zone = zone
         )
@@ -230,11 +260,13 @@ class StudyPlannerTest {
         assertEquals(1, summaries[0].due)
         assertEquals(1, summaries[0].new)
         assertEquals(1, summaries[0].mastered)
+        assertEquals(1, summaries[0].newRemaining)
         assertEquals("B", summaries[1].name)
         assertEquals(1, summaries[1].total)
         assertEquals(0, summaries[1].due)
         assertEquals(1, summaries[1].new)
         assertEquals(0, summaries[1].mastered)
+        assertEquals(1, summaries[1].newRemaining)
     }
 
     @Test
@@ -243,11 +275,160 @@ class StudyPlannerTest {
         val queue = StudyPlanner.buildQueue(
             questions = questions,
             progress = emptyMap(),
-            dailyNewLimit = 10,
+            deckSettings = emptyMap(),
             deck = "不存在",
             now = now,
             zone = zone
         )
         assertTrue(queue.isEmpty())
+    }
+
+    @Test
+    fun buildQueueAppliesEachDecksOwnNewLimit() {
+        val questions = listOf(
+            q("a1", "A"), q("a2", "A"), q("a3", "A"),
+            q("b1", "B"), q("b2", "B"), q("b3", "B")
+        )
+        val settings = mapOf(
+            "A" to DeckStudySettings(dailyNewLimit = 1),
+            "B" to DeckStudySettings(dailyNewLimit = 2)
+        )
+        val queue = StudyPlanner.buildQueue(
+            questions = questions,
+            progress = emptyMap(),
+            deckSettings = settings,
+            deck = null,
+            now = now,
+            zone = zone,
+            shuffleSeed = 11
+        )
+        assertEquals(3, queue.size)
+        assertEquals(1, queue.count { it.startsWith("a") })
+        assertEquals(2, queue.count { it.startsWith("b") })
+    }
+
+    @Test
+    fun buildGroupsUsesEachDecksOwnSizeAndDefaultsToFive() {
+        val deckA = (1..12).map { q("a$it", "A") }
+        val deckB = (1..4).map { q("b$it", "B") }
+        val questions = deckA + deckB
+        val queue = questions.map { it.id }
+
+        val custom = StudyPlanner.buildGroups(
+            queue = queue,
+            questions = questions,
+            deckSettings = mapOf(
+                "A" to DeckStudySettings(groupSize = 5),
+                "B" to DeckStudySettings(groupSize = 2)
+            )
+        )
+        assertEquals(listOf(5, 5, 2, 2, 2), custom.map { it.size })
+        assertTrue(custom.all { group -> group.all { it.startsWith("a") } || group.all { it.startsWith("b") } })
+
+        val defaults = StudyPlanner.buildGroups(
+            queue = queue,
+            questions = questions,
+            deckSettings = emptyMap()
+        )
+        assertEquals(listOf(5, 5, 2, 4), defaults.map { it.size })
+    }
+
+    @Test
+    fun buildQueueCanBeScopedToOneTag() {
+        val questions = listOf(
+            q("examples1", "A", tags = listOf("例题", "股票")),
+            q("knowledge1", "A", tags = listOf("知识点")),
+            q("examples2", "A", tags = listOf("例题")),
+            q("examples3", "B", tags = listOf("例题"))
+        )
+        val queue = StudyPlanner.buildQueue(
+            questions = questions,
+            progress = emptyMap(),
+            deckSettings = mapOf("A" to DeckStudySettings(dailyNewLimit = 10)),
+            deck = "A",
+            now = now,
+            zone = zone,
+            shuffleSeed = 3,
+            tag = "例题"
+        )
+        assertEquals(setOf("examples1", "examples2"), queue.toSet())
+        assertEquals(2, queue.size)
+    }
+
+    @Test
+    fun tagFilterStillRespectsTheDeckDailyNewLimit() {
+        val questions = listOf(
+            q("introducedToday", "A", tags = listOf("知识点")),
+            q("tagged", "A", tags = listOf("例题")),
+            q("other", "A", tags = listOf("知识点"))
+        )
+        val progress = mapOf(
+            "introducedToday" to CardProgress(
+                questionId = "introducedToday",
+                dueAt = now + 10 * Scheduler.MINUTE_MS,
+                intervalDays = 0.0,
+                ease = 2.5,
+                reps = 1,
+                firstReviewedAt = now - 60_000,
+                lastReviewedAt = now - 60_000
+            )
+        )
+        val settings = mapOf("A" to DeckStudySettings(dailyNewLimit = 1))
+        val filtered = StudyPlanner.buildQueue(
+            questions = questions,
+            progress = progress,
+            deckSettings = settings,
+            deck = "A",
+            now = now,
+            zone = zone,
+            shuffleSeed = 7,
+            tag = "例题"
+        )
+        assertTrue(filtered.isEmpty())
+
+        val unfiltered = StudyPlanner.buildQueue(
+            questions = questions,
+            progress = progress,
+            deckSettings = settings,
+            deck = "A",
+            now = now,
+            zone = zone,
+            shuffleSeed = 7
+        )
+        assertTrue(unfiltered.isEmpty())
+    }
+
+    @Test
+    fun fourHundredNewCardsBecomeEightyGroupsOfFive() {
+        val questions = (1..400).map { q("q$it", "A") }
+        val settings = mapOf("A" to DeckStudySettings(dailyNewLimit = 400))
+        val queue = StudyPlanner.buildQueue(
+            questions = questions,
+            progress = emptyMap(),
+            deckSettings = settings,
+            deck = "A",
+            now = now,
+            zone = zone,
+            shuffleSeed = 5
+        )
+        assertEquals(400, queue.size)
+        val groups = StudyPlanner.buildGroups(queue, questions, settings)
+        assertEquals(80, groups.size)
+        assertTrue(groups.all { it.size == 5 })
+    }
+
+    @Test
+    fun buildGroupsKeepsDeckOrderWithinItsOwnGroups() {
+        val questions = listOf(q("a1", "A"), q("a2", "A"), q("b1", "B"), q("a3", "A"), q("b2", "B"))
+        val queue = listOf("a1", "b1", "a2", "b2", "a3")
+        val groups = StudyPlanner.buildGroups(
+            queue = queue,
+            questions = questions,
+            deckSettings = mapOf(
+                "A" to DeckStudySettings(groupSize = 2),
+                "B" to DeckStudySettings(groupSize = 2)
+            )
+        )
+        assertEquals(listOf(listOf("a1", "a2"), listOf("a3"), listOf("b1", "b2")), groups)
     }
 }

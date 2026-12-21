@@ -113,7 +113,7 @@ fun ReviewScreen(
                         onAction = onExit
                     )
                 } else {
-                    key(session.index, question.id) {
+                    key(session.groupIndex, session.position, question.id) {
                         QuestionStage(
                             state = state,
                             session = session,
@@ -202,9 +202,21 @@ private fun QuestionStage(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = question.deck,
+                    text = if (session.tag != null) {
+                        "${question.deck} · #${session.tag}"
+                    } else {
+                        question.deck
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "第 ${session.groupNumber}/${session.groupCount} 组 · " +
+                        "本组 ${session.groupPosition}/${session.groupSize} 张",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -216,8 +228,8 @@ private fun QuestionStage(
             }
         }
 
-        val progressFraction = if (session.queue.isNotEmpty()) {
-            session.index.toFloat() / session.queue.size
+        val progressFraction = if (session.groupSize > 0) {
+            session.position.toFloat() / session.groupSize
         } else {
             0f
         }
@@ -710,7 +722,7 @@ private fun CompletionContent(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "本轮共完成 ${session.graded} 次作答",
+            text = "本轮共完成 ${session.graded} 次作答 · 共 ${session.groupCount} 组",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

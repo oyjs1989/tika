@@ -188,6 +188,7 @@ fun ResumeReviewBanner(
                     text = buildString {
                         append("还剩 ${session.remaining} 张卡片")
                         if (session.deck != null) append(" · ${session.deck}")
+                        if (session.tag != null) append(" · #${session.tag}")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)

@@ -107,10 +107,6 @@ fun SettingsScreen(
         )
     }
     val provider = AiProviders.byId(providerId)
-    var limitText by remember(state.settings.dailyNewLimit) {
-        mutableStateOf(state.settings.dailyNewLimit.toString())
-    }
-    var limitError by remember(state.settings.dailyNewLimit) { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
     var showBochaKey by remember { mutableStateOf(false) }
     var webSearchEnabled by remember { mutableStateOf(state.settings.webSearchEnabled) }
@@ -120,11 +116,10 @@ fun SettingsScreen(
 
     fun saveAiDraft(test: Boolean) {
         onSaveSettings(
-            AiSettings(
+            state.settings.copy(
                 baseUrl = baseUrl.trim(),
                 apiKey = apiKey.trim(),
                 model = model.trim(),
-                dailyNewLimit = state.settings.dailyNewLimit,
                 webSearchEnabled = webSearchEnabled,
                 bochaApiKey = bochaKey.trim()
             ),
@@ -169,18 +164,8 @@ fun SettingsScreen(
         onClearAiTest()
     }
 
-    fun saveLimitDraft() {
-        val limit = limitText.trim().toIntOrNull()
-        if (limit == null || limit !in 0..500) {
-            limitError = true
-            return
-        }
-        limitError = false
-        onSaveSettings(state.settings.copy(dailyNewLimit = limit), false)
-    }
-
     val hasData = state.questions.isNotEmpty() || state.chat.isNotEmpty() ||
-        state.progress.isNotEmpty() || state.dailyStats.isNotEmpty()
+        state.progress.isNotEmpty() || state.dailyStats.isNotEmpty() || state.deckSettings.isNotEmpty()
 
     Column(
         modifier = modifier
@@ -389,39 +374,6 @@ fun SettingsScreen(
             }
         }
 
-        SectionHeader(title = "学习计划")
-        TikaCard(modifier = Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = limitText,
-                    onValueChange = {
-                        limitText = it
-                        limitError = false
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    isError = limitError,
-                    label = { Text("每日新题上限") },
-                    supportingText = {
-                        Text(
-                            if (limitError) "请输入 0–500 的整数" else "0 表示暂不安排新题；只影响之后开始的复习。",
-                            color = if (limitError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    shape = RoundedCornerShape(14.dp)
-                )
-                Button(
-                    onClick = { saveLimitDraft() },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(vertical = 12.dp)
-                ) {
-                    Text("保存上限")
-                }
-            }
-        }
-
         SectionHeader(title = "本地数据")
         TikaCard(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -472,7 +424,7 @@ fun SettingsScreen(
                     Text("清空学习数据")
                 }
                 Text(
-                    text = "清空会删除本地题库、复习进度、每日统计和 AI 聊天记录，但保留 AI 接口配置。",
+                    text = "清空会删除本地题库、复习进度、每日统计、牌组学习设置和 AI 聊天记录，但保留 AI 接口配置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -504,7 +456,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "版本 1.0.1",
+                            text = "版本 1.0.3",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -530,7 +482,7 @@ fun SettingsScreen(
             title = { Text("清空所有学习数据？", style = MaterialTheme.typography.headlineSmall) },
             text = {
                 Text(
-                    text = "本地题库、复习进度、每日统计和 AI 聊天记录都会被删除，AI 接口配置会保留。此操作无法恢复。",
+                    text = "本地题库、复习进度、每日统计、牌组学习设置和 AI 聊天记录都会被删除，AI 接口配置会保留。此操作无法恢复。",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
