@@ -1,0 +1,5 @@
+deck,type,question,options,answer,explanation,tags
+示例CSV,single,"下列哪个不是 HTTP 请求方法？",GET|POST|PATCH|FETCH,D,FETCH 不是标准 HTTP 方法。,HTTP|网络
+示例CSV,multiple,"下列哪些是 HTTP 安全方法？",GET|HEAD|POST|DELETE,A|B,GET、HEAD 在语义上安全。,HTTP
+示例CSV,true_false,"CSV 导入时，空行会被忽略。",,TRUE,解析器会跳过空行。,导入
+示例CSV,fill,"Anki 类应用中，把尚未学习的新题称为____。",,"新题|新卡|新卡片",新题会按每日上限加入队列。,学习

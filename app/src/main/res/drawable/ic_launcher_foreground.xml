@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 后一张卡片 -->
+    <path
+        android:fillColor="#D99A4E"
+        android:pathData="M42,30 H70 A6,6 0 0 1 76,36 V62 A6,6 0 0 1 70,68 H42 A6,6 0 0 1 36,62 V36 A6,6 0 0 1 42,30 Z" />
+    <!-- 前一张卡片 -->
+    <path
+        android:fillColor="#FBF3E3"
+        android:pathData="M32,40 H64 A6,6 0 0 1 70,46 V74 A6,6 0 0 1 64,80 H32 A6,6 0 0 1 26,74 V46 A6,6 0 0 1 32,40 Z" />
+    <!-- 对勾 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#1E5B45"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M35,58 L42,65 L57,48" />
+</vector>

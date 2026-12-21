@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#F6F2E9</color>
+    <color name="paper_dark">#101713</color>
+    <color name="forest">#1E5B45</color>
+    <color name="ic_launcher_background">#1E5B45</color>
+</resources>

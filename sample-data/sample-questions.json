@@ -1,0 +1,86 @@
+[
+  {
+    "deck": "计算机基础",
+    "type": "single",
+    "question": "在 HTTP 状态码中，表示“请求成功”的是哪一个？",
+    "options": ["200 OK", "301 Moved Permanently", "404 Not Found", "500 Internal Server Error"],
+    "answer": "A",
+    "explanation": "2xx 表示请求成功，其中 200 OK 最常见。3xx 表示重定向，4xx 表示客户端错误，5xx 表示服务端错误。",
+    "tags": ["HTTP", "网络"]
+  },
+  {
+    "deck": "计算机基础",
+    "type": "multiple",
+    "question": "下列哪些 HTTP 方法在语义上是安全的（不改变服务器状态）？",
+    "options": ["GET", "HEAD", "POST", "DELETE"],
+    "answer": ["A", "B"],
+    "explanation": "安全方法不会修改服务器资源。GET、HEAD、OPTIONS、TRACE 在语义上安全；POST 和 DELETE 不是。",
+    "tags": ["HTTP"]
+  },
+  {
+    "deck": "计算机基础",
+    "type": "true_false",
+    "question": "TCP 是面向连接的可靠传输协议。",
+    "answer": true,
+    "explanation": "TCP 通过三次握手建立连接，并通过确认、重传、序号等机制保证可靠传输。",
+    "tags": ["网络", "传输层"]
+  },
+  {
+    "deck": "计算机基础",
+    "type": "fill",
+    "question": "OSI 七层模型中，负责路由选择的是 ____ 层。",
+    "answer": "网络层|网络",
+    "explanation": "网络层负责寻址和路由选择；传输层负责端到端通信，数据链路层负责相邻节点间的帧传输。",
+    "tags": ["网络"]
+  },
+  {
+    "deck": "计算机基础",
+    "type": "flashcard",
+    "front": "进程和线程的核心区别是什么？",
+    "back": "进程是资源分配的基本单位，线程是 CPU 调度的基本单位；同一进程内的线程共享地址空间。",
+    "explanation": "可以记为：进程管资源，线程管执行。",
+    "tags": ["操作系统"]
+  },
+  {
+    "deck": "产品与沟通",
+    "type": "single",
+    "question": "用户访谈中，哪种提问方式更容易获得真实、具体的信息？",
+    "options": ["封闭式提问", "开放式提问", "引导式提问", "反问式提问"],
+    "answer": "B",
+    "explanation": "开放式提问让对方展开叙述；引导式提问容易把对方带向我们期待的答案。",
+    "tags": ["用户研究"]
+  },
+  {
+    "deck": "产品与沟通",
+    "type": "true_false",
+    "question": "在用户访谈中，应尽量使用引导性问题帮助用户说出我们想要的答案。",
+    "answer": false,
+    "explanation": "引导性问题会污染访谈结果。应多问开放式问题，并追问具体经历。",
+    "tags": ["用户研究"]
+  },
+  {
+    "deck": "产品与沟通",
+    "type": "fill",
+    "question": "敏捷开发中，用来描述“作为某类用户，我希望……以便……”的短需求称为用户____。",
+    "answer": "故事|用户故事",
+    "explanation": "用户故事（User Story）从用户价值出发描述需求，常见格式是“作为……我希望……以便……”。",
+    "tags": ["敏捷"]
+  },
+  {
+    "deck": "产品与沟通",
+    "type": "flashcard",
+    "front": "费曼学习法的四个步骤是什么？",
+    "back": "选择概念；尝试用简单语言讲给外行听；卡住时回到原始资料；简化并类比，直到讲清楚。",
+    "explanation": "关键在于“讲出来”和“发现讲不清的地方再回去学”。",
+    "tags": ["学习方法"]
+  },
+  {
+    "deck": "产品与沟通",
+    "type": "single",
+    "question": "精益创业中的 MVP 指的是什么？",
+    "options": ["最小可行产品", "最受欢迎产品", "最大价值产品", "最快交付产品"],
+    "answer": "A",
+    "explanation": "MVP（Minimum Viable Product，最小可行产品）用于以最小成本验证关键假设，再根据反馈迭代。",
+    "tags": ["产品思维"]
+  }
+]
