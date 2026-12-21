@@ -1,0 +1,666 @@
+{
+  "decks": [
+    {
+      "name": "Go 面试题（背诵版）",
+      "questions": [
+        {
+          "type": "flashcard",
+          "question": "goroutine 为什么比线程轻量？",
+          "answer": "1. 栈：goroutine 初始栈只有 2KB，放在堆上按需增长/收缩（连续栈，不够就整段拷贝翻倍）；线程栈由内核预占 1~8MB，开一千个就是 GB 级。\n2. 切换：G 的切换在用户态只保存 PC/SP 等少量寄存器，几十 ns；线程切换要陷入内核、切页表、丢 CPU 缓存，1μs 起步。\n3. 调度：G 由 Go runtime 的 GMP 做 M:N 调度，不经过内核调度器；线程是 1:1 的内核调度实体。\n4. 阻塞：G 阻塞（channel/锁）时 runtime 换另一个 G 上 P 跑；线程阻塞就是内核线程睡下，靠内核再叫醒。\n5. 结论：2KB 栈 + 用户态切换 + M:N 调度，才有单机十万到百万 goroutine 的玩法。",
+          "tags": [
+            "Go",
+            "面试",
+            "并发"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "讲讲 GMP 调度模型，为什么需要 P？",
+          "answer": "1. G 是 goroutine（执行单元 + 栈 + 状态）；M 是内核线程（真正在 CPU 上跑代码）；P 是调度上下文（持有本地 runq + mcache）。\n2. 为什么引入 P：Go 1.1 之前是 G-M 模型，G 放全局队列、所有 M 抢一把锁，锁竞争 + 线程频繁休眠唤醒；P 把队列拆成每个 P 私有（本地队列 256 个），锁竞争基本消失。\n3. 数量：P 的个数 = GOMAXPROCS（默认 CPU 核数），决定真正的并行度；M 可以远多于 P，阻塞的 M 不占 P。\n4. 调度循环：schedule() 先看本地 runq → 每 61 次调度从全局队列取一次（防饥饿）→ 查 netpoll → work stealing 从别的 P 偷一半 → 都没有就 park。\n5. 阻塞解绑：G 进入系统调用时 M 与 P 解绑，sysmon 会把 P 抢给别的 M（或新建 M），CPU 不闲着；网络 IO 走 netpoller，G 挂起不占 M。\n6. 抢占：Go 1.14 起基于信号的异步抢占，解决死循环 goroutine 不让出 P 的问题。",
+          "tags": [
+            "Go",
+            "面试",
+            "并发"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "channel 底层结构？为什么提倡\"用通信共享内存\"？",
+          "answer": "1. 结构 hchan：环形缓冲区 buf（dataqsiz/qcount/sendx/recvx）+ 两个等待队列 sendq/recvq（存 sudog）+ 一把互斥锁 + closed 标记。\n2. 发送：有接收者正等着 → 直接把值拷给对方并唤醒（不经过缓冲）；缓冲区有空位 → 拷入 buf；否则当前 G 包成 sudog 挂 sendq 阻塞。\n3. 无缓冲天然同步：无 buf 时发送方必须阻塞等到接收方来取，双方在同一个 channel 上完成交接，值传递形成 happens-before，所以\"用通信共享内存\"是安全的。\n4. 锁粒度：锁是每个 channel 自己的（只保护它的缓冲与队列），不是全局锁，不同 channel 互不干扰。\n5. close 语义：置 closed 并唤醒所有等待者（广播），之后接收立刻返回零值 + ok=false；向已 close 的 channel 发送、重复 close 都 panic；nil channel 收发永久阻塞（select 里禁用分支的常用技巧）。约定：谁写谁关。",
+          "tags": [
+            "Go",
+            "面试",
+            "并发"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "map 并发安全吗？为什么崩溃不能 recover？",
+          "answer": "1. 不安全的。并发读写/写写会触发 fatal error: concurrent map writes 或 concurrent map read and map write。\n2. 它走 runtime.throw 直接 abort，不走 panic 机制，所以 recover 拦不住 —— 进程直接退出。\n3. 为什么这么狠：哈希表结构已经被写坏，继续跑会扩散成任意内存破坏；fail fast 比静默错误好排查。\n4. 为什么默认不加锁：map 是最常用的结构，加锁会把绝大多数单线程场景一起拖慢；Go 的选择是\"要并发就自己保护\"。\n5. 解法：读多写少、key 集合稳定 → sync.Map（read/dirty 双 map，命中 read 是无锁 atomic 读）；写多或增删频繁 → 普通 map + RWMutex；高并发 → 分片锁。注意 sync.Map 的 value 仍要自己保证不可变。",
+          "tags": [
+            "Go",
+            "面试",
+            "并发"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "goroutine 泄漏的常见场景？怎么排查？",
+          "answer": "1. 定义：goroutine 永久阻塞在没人配合的操作上，它的栈和引用变量都收不回来 → 内存 + goroutine 数持续涨。\n2. 常见场景：无缓冲 channel 发送没人收（或接收方提前 return）；select 死等、没有 default/超时/ctx；从已关闭的 channel 读；循环里起 goroutine 却没有退出条件；锁被永久持有（死锁）。\n3. 排查：pprof 的 goroutine profile（/debug/pprof/goroutine?debug=1 看按栈聚合，debug=2 看完整栈）；对比两份看同一栈的 goroutine 数是否单调增长；线上看 goroutine 数曲线。\n4. 测试防回归：go.uber.org/goleak 在 TestMain 里 diff 起止 goroutine，把泄漏拦在 CI。\n5. 设计上防：后台 goroutine 必须有退出通道 ctx.Done()，谁创建谁负责回收；不要对无人保证接收的 channel 做无保护发送。",
+          "tags": [
+            "Go",
+            "面试",
+            "并发"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "select 多个 case 都就绪时怎么选？为什么这样设计？",
+          "answer": "1. 多个 case 同时就绪时，随机均匀选一个 —— runtime 的 selectgo 会把 pollorder 洗牌。\n2. 为什么随机：固定顺序会让排在前面的 case 永远优先，高负载下后面的分支被饿死；随机保证长期看每个就绪分支机会均等。\n3. 阻塞与唤醒：先按随机顺序把所有 case 的 channel 加锁检查是否就绪，无就绪则把自己按 lockorder 挂到各 channel 的等待队列上并 park；被唤醒后再重新检查。\n4. default：没有就绪 case 时立即执行，等价于非阻塞的 try-send / try-receive。\n5. 特殊用法：select {} 永久阻塞（故意 park 主 goroutine）；nil channel 上的分支永远不就绪，常用来动态禁用某个分支。select 只认 channel 收发和 default，不能放普通函数调用。",
+          "tags": [
+            "Go",
+            "面试",
+            "并发"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "context 的取消是怎么传播的？用的时候有哪些坑？",
+          "answer": "1. 树形传播：WithCancel/WithTimeout/WithDeadline 生成的子 ctx 会登记到父节点的 children map；父 cancel 时关闭自己的 Done，并递归取消所有子节点。\n2. 为什么是树：请求级生命周期 —— 一个请求派生的所有子任务应当随请求一起终结，父超时全链立刻收到 <-ctx.Done()。\n3. 两条硬约定：ctx 作为函数第一个参数显式传递，不要存进 struct、不要做成全局；每个 WithCancel/WithTimeout 后必须 defer cancel()（否则父节点 children 里挂着子节点，timer 也不释放 → 泄漏）。\n4. 坑：valueCtx 只放请求级元数据（trace id、鉴权），不要放业务参数；WithTimeout 是相对时间，跨服务传递用 WithDeadline 绝对时间避免累计漂移；ctx.Done() 可能为 nil（Background/TODO）；取消是协作式的，被调方不监听 Done 就取消不了。\n5. 进阶：Go 1.20 起 WithCancelCause 可以带走取消原因（context.Cause(ctx)）；AfterFunc 注册取消回调。",
+          "tags": [
+            "Go",
+            "面试",
+            "并发"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "sync.Pool 是什么？什么时候它反而有害？",
+          "answer": "1. 是什么：临时对象复用池，把用完的对象留起来避免反复分配，主要是降低分配速率和 GC 压力。\n2. 结构：每个 P 有私有池（无锁 fast path），加上 shared 队列（加锁）；本地为空时会去别的 P 的池里偷。\n3. 生命周期不保证：每次 GC 时 primary 降为 victim、再下一轮 GC 直接清空 → 对象最多活两轮 GC。所以 Pool 是缓存不是存储，取出来的东西必须重新初始化。\n4. 适合：byte buffer、编解码器、临时无状态对象 —— 高频分配、用完即弃。\n5. 有害场景：DB 连接 / Redis 连接这类有状态、有时效的资源（池不清理状态、连接可能已失效）；忘记 reset 会把脏状态带出去；大对象会让内存常驻。用法上 New 必须给，取出的对象要重置。",
+          "tags": [
+            "Go",
+            "面试",
+            "并发"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "slice 和 array 区别？扩容为什么不是严格翻倍？",
+          "answer": "1. array 是值类型，长度是类型的一部分，赋值/传参整个拷贝；slice 是 24 字节的结构 {ptr, len, cap}，传参只拷结构、底层数组共享。\n2. 扩容：Go 1.18+ 是平滑公式 —— 容量小（<256）大致翻倍，大容量走 newcap += (newcap + 3*256) >> 2 逼近 1.25 倍，最后按 sizeclass 向上取整。\n3. 为什么不严格翻倍：百万级容量翻倍一次要多申请一倍内存，峰值和碎片都大；1.25 倍渐进仍保持均摊 O(1)，又控制了浪费。\n4. 共享底层数组的坑：append 超过 cap 会换底层数组，之前切出去的 slice 还指向旧数组（\"分家\"）；两个 slice 共享同一数组时的写会互相影响，是隐蔽的数据竞争来源。\n5. 内存钉住：子 slice 会拽住整个底层大数组 → 要长期保留的用 strings.Clone / 拷贝一份。已知长度用 make([]T, 0, n) 预分配避免扩容拷贝。",
+          "tags": [
+            "Go",
+            "面试",
+            "内存与 GC"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "Go GC 怎么工作？为什么需要写屏障？",
+          "answer": "1. 算法：并发三色标记 + 混合写屏障 + 标记清除（不移动对象，指针不用更新）。\n2. 流程：GC 触发（堆增长到 GOGC 目标、触达 GOMEMLIMIT、2 分钟强制、sysmon）→ 标记准备（短 STW）→ 并发标记（和用户代码并行，用户分配太多会触发 mark assist）→ 标记终止（短 STW）→ 并发清理。\n3. 三色：白 = 未访问，灰 = 自身已扫、子代未扫，黑 = 自己和子代都扫完；结束时的白色对象就是垃圾。\n4. 为什么需要写屏障：并发标记期间用户还在改指针。若黑对象新增了对白对象的引用、又没有灰对象指向它，白对象会被误回收。混合写屏障同时覆盖\"插入\"和\"删除\"两种漏洞，并且栈上的新对象直接标黑，因此不用重扫栈（早期实现要 STW 重扫）。\n5. 为什么不分代：逃逸分析让大量对象在栈上分配，堆上短命对象比例低，分代收益抵不上复杂度；Go 用\"栈分配 + Pool + GOGC/GOMEMLIMIT 调优\"替代。\n6. 调优：GODEBUG=gctrace=1 看触发原因与停顿；容器里设 GOMEMLIMIT（约内存限额的 80%）让 GC 提前加压，防 OOMKill。",
+          "tags": [
+            "Go",
+            "面试",
+            "内存与 GC"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "逃逸分析：什么情况会逃逸？为什么栈分配快？",
+          "answer": "1. 判据：编译器静态分析对象生命周期，若可能比当前栈帧活得更久（被外部引用）就\"逃逸\"到堆。\n2. 常见场景：返回局部变量指针；赋值给 interface（装箱，编译期不知道具体类型大小）；闭包捕获且闭包被外部持有；大小动态、编译期无法确定；传给内联失败的不确定函数（fmt、log、reflect 等）。\n3. 为什么栈分配快：栈分配就是移动 SP，函数返回时随栈一起回收，零 GC 负担；堆分配要走 mcache/mspan 分配器、要记 GC 元数据、还要等 GC 扫。\n4. 观测：go build -gcflags='-m' 打印逃逸原因（-m -m 更详细）；go test -benchmem 看 allocs/op。\n5. 优化：预分配 slice/map 容量；小对象值传递；避免不必要的指针返回和 interface 包装。但别为了零逃逸写出难读的代码。",
+          "tags": [
+            "Go",
+            "面试",
+            "内存与 GC"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "make 和 new 的区别？",
+          "answer": "1. new(T)：分配一块零值内存并返回 *T，所有类型都能用。\n2. make(T, args...)：只能用于 slice / map / channel，返回的是 runtime 初始化好的类型本身（map、chan 是指针，slice 是结构）。\n3. 为什么必须 make：这三种类型的零值（nil）不可用 —— nil map 写会 panic、nil chan 收发永久阻塞；内部的哈希表、环形队列、底层数组都要按参数让运行时分配。\n4. 参数含义：make([]T, len, cap)（len 个元素已清零，cap 是预分配）；make(map[K]V, hint)（容量提示）；make(chan T, cap)。\n5. 易错：new(map[string]int) 返回的是指向 nil map 的指针，直接赋值会 panic（要 *m = make(...)），所以 map/slice/chan 一律用 make；结构体用 &T{} 更常见。",
+          "tags": [
+            "Go",
+            "面试",
+            "内存与 GC"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "string 和 []byte 互转为什么有开销？unsafe 转换的坑？",
+          "answer": "1. 开销来源：string 不可变、[]byte 可变，两者类型不同，转换必须拷贝底层数组。string(b) 分配新内存拷贝，[]byte(s) 同理（个别编译器优化只在 map lookup、比较等局部生效，不能依赖）。\n2. 为什么 string 不可变：并发安全（可随便共享不加锁）、可做 map key（哈希可缓存）、字面量可 intern、切片可共享底层。\n3. unsafe 零拷贝：让 string 直接指向 []byte 的底层数组（unsafe.String(&b[0], len(b))）。三条铁律：① 底层数组不能再被改写 —— string 必须是只读快照；② GC 可见性 —— 这样造出来的 string 不持有该内存的 GC 指针，底层 []byte 被回收或复用后会悬空；③ 只在生命周期短、局部、有压测兜底的库代码里用。\n4. 子串不拷贝：s[1:5] 共享底层数组，大串切小片会一直钉住大内存 → 需要长留时 strings.Clone。\n5. 普通业务不要用 unsafe；高频解析（JSON、协议编解码）才值得，并且要写注释说明前提。",
+          "tags": [
+            "Go",
+            "面试",
+            "内存与 GC"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "结构体字段顺序影响内存吗？为什么？",
+          "answer": "1. 影响。对齐规则：每个字段的偏移必须是 min(字段大小, 机器字长) 的整数倍，整个 struct 的大小是最大对齐值的整数倍 → 顺序乱会产生 padding 空洞。\n2. 例子：struct{bool; int64; bool} = 1 + 7(填充) + 8 + 1 + 7(填充) = 24 字节；排成 int64; bool; bool = 8 + 1 + 1 + 6 = 16 字节。用 unsafe.Sizeof 验证。\n3. 为什么对齐：CPU 按 cache line（64B）和字长访存，未对齐访问要跨行读两次再拼接；而且原子操作要求对齐（未对齐的 atomic 会 panic）。\n4. 与并发有关：伪共享 —— 两个核改同一条 cache line 上的不同字段会互相 invalidate 缓存；用填充（[56]byte）隔开。\n5. 实践：字段按大小降序排，热点结构才需要；可以用 fieldalignment 工具检查。别为了省几个字节牺牲可读性。",
+          "tags": [
+            "Go",
+            "面试",
+            "内存与 GC"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "Go 的内存分配路径是怎样的？为什么分级？",
+          "answer": "1. 三级：mcache（每个 P 私有，无锁）→ mcentral（每规格一个全局，要加锁）→ mheap（页管理，向 OS 要内存）。\n2. 对象分类：<16B 的 tiny 对象合并分配（无指针）；16B~32KB 按 67 种 size class（对应 span）分配；>32KB 的大对象直接从 mheap 按页取。\n3. 为什么分级：最热路径走无锁的 per-P mcache（局部性、竞争趋近 0）；本 P 没有该规格才找 mcentral；缺页、扩堆才找 mheap。这套设计借鉴 TCMalloc。\n4. 页与 span：1 page = 8KB；span 是连续的若干页，分配给同一 size class；mheap 用基数树管理页。\n5. GC 压力：分配速率高会提前触发 GC（GOGC 百分比 / GOMEMLIMIT 软限制）。缓解手段：减少分配（Pool、预分配、值语义）、给容器设 GOMEMLIMIT 防 OOMKill、GODEBUG=gctrace=1 看触发原因。",
+          "tags": [
+            "Go",
+            "面试",
+            "内存与 GC"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "defer 为什么是 LIFO？能改返回值吗？",
+          "answer": "1. LIFO：defer 记录挂在链表头部，逆序执行 —— 正好匹配\"资源申请与释放的逆序\"（先开 a 再开 b，就先关 b 再关 a；先 Lock 后 defer Unlock）。\n2. 不是一条 return 指令：执行顺序是「写返回值 → 执行 defer 链 → 真正返回」，Go 1.14+ 有 open-coded defer 优化，循环/动态个数才走 defer 链表。\n3. 能改命名返回值：命名返回值存在结果槽里，defer 函数能改到它；匿名返回值在 defer 前就已拷出，改的是副本。经典用法：defer func(){ if r := recover(); r != nil { err = ... } }()。\n4. recover 必须写在 defer 里：panic 只展开栈执行 defer 链，recover 只有在 defer 函数中直接调用才有效。\n5. 坑：循环里 defer 会攒到函数结束才释放（fd 泄漏）→ 包一层匿名函数立刻 defer；defer 的参数在 defer 语句处就求值（不是执行时）；循环里 defer 还让 open-coded 优化失效。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "接口的底层数据结构？nil 接口 == nil 指针的坑是什么？",
+          "answer": "1. 两个字段：空接口 eface = {_type, data}；非空接口 iface = {itab, data}；itab 里存类型信息 + 方法表。\n2. nil 判断：接口 == nil 要求 type 和 data 都为 nil。把 (*T)(nil) 装进接口，type 非空 → 接口 != nil。经典事故：函数返回自定义 error 类型时 var e *MyErr = nil; return e，调用方 if err != nil 永远为真。\n3. 为什么这样设计：接口是\"类型 + 值\"的双字结构，类型信息在就代表有值；接口不做隐式解引用。且在 nil 指针上调用值接收者方法可能 panic。\n4. 调用与断言：方法调用经 itab 方法表间接调用（难内联）；v, ok := i.(T) 失败返回零值 + false，不带 ok 的断言直接 panic。\n5. 实践：返回 error 时明确 return nil；不要返回 nil 的具体错误指针；必要时用 errors.Is(err, nil) 无意义，先确认类型层是 nil。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "for range 和闭包捕获循环变量的坑？",
+          "answer": "1. Go 1.22 之前：循环变量 i、v 在整个循环里只有一份内存（被复用），闭包/goroutine 捕获到的是变量本身，所以 for i,v := range xs { go func(){ use(i,v) }() } 全部 goroutine 看到的是最后一轮的值。\n2. Go 1.22 起：每轮迭代新建变量，每个闭包拿到自己那一轮的值。但这个改动只在模块 go 1.22+ 声明时生效，老模块保持旧语义。\n3. 1.22 之前的正确写法：循环体内 i, v := i, v 做快照；或把值作为参数传给 goroutine；或把闭包放进单独函数。\n4. 本质：Go 捕获的是变量不是值；要让每轮独立就显式物化一份。\n5. 没变的坑：range 遍历的是副本（循环里改 v 不影响集合）；并发读 map 在 1.24 起才安全（1.24 引入 weak 与 range-over-func 等，别依赖）；用 &v 取循环变量地址在 1.22 后指向每轮新变量。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "time.Timer/Ticker 有哪些坑？",
+          "answer": "1. Timer 语义：一次性定时器，到点往 C 里发一个时间值（缓冲 1）。\n2. Stop 不等于清空：如果到点时值已经写进缓冲，Stop 返回 false 且 channel 里还有值 → 必须 stop 后 drain（非阻塞读一下），否则会读到过期触发。\n3. Reset 的竞态：Go 1.23 之前，Reset 前若没 stop+drain，可能残留旧值或旧事件与新的竞争；官方建议 stop + drain + reset。\n4. Go 1.23 的改动：timer/ticker 的 channel 变成无缓冲（容量 0），Stop/Reset 保证 channel 里不会有残留值；未被引用的 timer 可以被 GC 回收（之前必须 Stop，否则泄漏）。\n5. Ticker 必须 Stop：否则定时器和 goroutine 一直活着。不要在循环里反复 time.After（未到期的 timer 会堆积），要周期触发用 Ticker。\n6. 计时都基于单调时钟（monotonic clock），不受系统时间调整影响。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "error 处理为什么推荐 errors.Is/As 和 %w 包装？",
+          "answer": "1. %w 包装：fmt.Errorf(\"query user: %w\", err) 生成包装错误，Unwrap() 返回被包装的 err，形成错误链（%v 会断链）。\n2. errors.Is：沿链逐层 Unwrap 比较（或调用 Is 方法），判断\"是不是某种原因\" —— 哨兵错误（ErrNotFound、sql.ErrNoRows）用它。\n3. errors.As：沿链找第一个能赋给目标类型的错误，把带上下文的错误类型取出来读字段（如 *os.PathError 的 Path）。\n4. 为什么不用字符串比较：文案一改判断就断；多层包装后根本比不到；也不支持自定义 Is/As。\n5. 原则：每一层要么补上下文（%w），要么翻译成业务语义（换新错误，但要记日志保留根因），不要两者都丢；Go 1.20 起支持多个 %w 与 errors.Join。\n6. 和 panic 的分工：跨包边界一律返回 error；panic 只留给程序 bug/契约破坏。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "init 和包初始化顺序？循环依赖怎么破？",
+          "answer": "1. 顺序：包级变量按依赖顺序初始化 → 被依赖包的 init 全部执行完 → 本包变量与 init（同包多个 init 按源文件名字典序，同文件按出现顺序）→ main 包 init → main()。\n2. 依赖图：import 图是 DAG，构建时递归求依赖，被依赖的先生效。\n3. 循环依赖：Go 编译期直接报 import cycle not allowed，因为初始化顺序无法定义。\n4. 破环手段：抽接口到独立的下层包（依赖倒置）；把共享类型/常量抽到第三方包；合并两个包；或用 init 注册回调（依赖方注册到 interface）。\n5. init 的坑：隐式顺序（靠文件名排序）脆弱；做 IO/连库导致启动慢，测试也会执行；init 里 panic 直接崩。尽量只做纯静态初始化，重活放显式的 New/Setup。\n6. 导入只用副作用就写 import _ \"pkg\"（只执行它的 init）。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "泛型是怎么实现的？为什么没有全量单态化？",
+          "answer": "1. 实现方式：GC shape stenciling —— 把\"运行时内存布局相同\"的类型归成同一个 GC shape（所有指针 *T 共享一个 shape），按 shape 生成一份代码，再通过隐藏的 dictionary 参数传类型元数据。\n2. dictionary 里有什么：类型大小、对齐、方法集、GC 位图/类型元信息 —— 运行时据此做分配、拷贝、类型断言和方法调用。\n3. 为什么不学 C++ 全量单态化：每个具体类型实例化一份代码会带来编译时间爆炸 + 二进制膨胀，而 Go 的设计目标就是编译快、二进制小。\n4. 代价：经字典的间接调用比具体类型直接调用慢，热路径不该为泛型而泛型；简单函数可能被编译器 stencil 成具体版本（去字典）。\n5. 相对接口的优势：不像 interface 那样装箱（逃逸到堆）也不走 itab 二次间接，类型安全；但不是零开销。\n6. 局限：不能只给某个方法引入新的类型参数；没有 C++ 那样的特化语法。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "panic 什么时候该用？Go 团队的立场是什么？",
+          "answer": "1. panic 的定位：程序级、不可恢复的错误（逻辑 bug、契约破坏），触发后展开栈执行 defer，没人 recover 就整个进程退出。\n2. 官方立场：不要用 panic 做流程控制；跨包边界一律返回 error，让调用方决定怎么处理；Effective Go 与官方博客都明确写过。\n3. 该用的地方：程序启动期的配置/依赖缺失（MustCompile 风格，失败即崩）；不变量被破坏（并发写 map、负长度）—— fail fast 优于静默出错。\n4. 库代码：只有在调用方违反文档契约、继续执行会损坏数据时才 panic，不能拿 panic 当错误传递机制。\n5. recover 的正确用法：只在 defer 中直接调用有效；常见于 HTTP middleware / 每 goroutine 顶层 —— 单请求 panic 不拖垮进程，记堆栈返回 500。\n6. 注意：子 goroutine 里的 panic 无法被别的 goroutine recover（每个 goroutine 的栈是独立的），所以自己起的 goroutine 要自己兜。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "string 和 rune 的关系？len(\"你好\") 是多少？",
+          "answer": "1. string 是只读的字节序列（UTF-8）：len(s) 返回字节数，len(\"你好\") == 6；s[i] 取到的是第 i 个字节（byte）。\n2. rune = int32，表示一个 Unicode 码点；for range s 按 rune 解码迭代，所以 for i, r := range \"你好\" 只有 2 次迭代，索引分别是 0 和 3。\n3. 为什么这么设计：UTF-8 变长编码，按字节索引 O(1)、不占额外空间；需要 rune 语义时显式解码，成本可见。\n4. 常见事故：s[:3] 可能截断在汉字中间 → 产生非法 UTF-8 乱码；正确做法是先 []rune(s) 再切（O(n) 拷贝），或按 utf8.DecodeRune 遍历；emoji 带变体选择符/组合字符更隐蔽（可能需要 grapheme 切分）。\n5. API：utf8.RuneCountInString(s) 数字符，utf8.ValidString(s) 校验；byte=uint8、rune=int32。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "WaitGroup 和 errgroup 的正确用法与坑？",
+          "answer": "1. WaitGroup：Add(n) 计数、Done() 减一、Wait() 阻塞到计数归零。\n2. 铁律：Add 必须在 go 语句之前调用（放进 goroutine 里会有 Wait 先返回的竞态）；Wait 返回后再进入下一轮复用；不要和 Wait 并发 Add。\n3. errgroup：golang.org/x/sync/errgroup —— g.Go(fn) 收集第一个非 nil error，g.Wait() 返回它；WithContext 时任一子任务出错立即 cancel 父 ctx，让兄弟任务尽快退出。\n4. 并发上限：g.SetLimit(n)（或 channel 信号量）；注意语义是\"最多同时 n 个\"，超出的 Go 调用会阻塞。\n5. 坑：errgroup 不捕获 panic，子任务里 panic 会崩进程；子任务内部要自己处理 ctx；errgroup 的 Wait 返回的第一个错误之外的错误会丢（需要 errors.Join 自己收）。\n6. 对比：手写 wg+err 要自己加锁或 once，errgroup 是标准做法。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "怎么给 Go 服务做性能排查？先从哪里下手？",
+          "answer": "1. 先看指标再下钻：监控（QPS、P99 延迟、错误率）+ 资源（CPU、内存、GC、goroutine 数、线程数）先定位是哪类问题（CPU 飙高 / 内存涨 / 延迟毛刺 / 泄漏），别一上来就 profile。\n2. CPU：go tool pprof 拉 /debug/pprof/profile?seconds=30，看 top 的 flat（自身耗时）与 cum（含子调用），再看火焰图找热点；确认是业务热点、GC 还是系统调用。\n3. 内存：heap profile 看 inuse_space（存活）与 alloc_space（分配速率），间隔拉两份 diff 看谁在长；区分泄漏（goroutine 钉住、全局 map 无限增）与缓存正常增长。\n4. GC：GODEBUG=gctrace=1 看 GC 频次、STW、堆大小；GC 太频繁 → 降分配（池化、预分配、值语义）或调 GOGC/GOMEMLIMIT（容器里设到限额 80%）。\n5. goroutine / 锁：goroutine profile 找堆积（泄漏）；block/mutex profile 找锁竞争（需先开采样率）。\n6. 线上：net/http/pprof 只在内网或加鉴权暴露，按需采样不要常开高开销 profile；用 -base 对比改动前后；改完压测验证。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "mutex 的饥饿模式讲一下（合并高频追问版）",
+          "answer": "1. 两种模式：sync.Mutex 内部 state（锁位+等待数+饥饿标记+唤醒标记）+ sema 信号量。\n2. 正常模式：解锁时唤醒等待队列头部的 G，但它要重新参与抢锁；新来的 goroutine 正好在 CPU 上、缓存热，往往直接 CAS 成功 → 队头者被反复插队，尾延迟（>1ms）风险。\n3. 饥饿模式：当等待时间超过 1ms（starvationThresholdNs），把 mutex 置为饥饿模式：解锁时直接把锁移交给队头（不走 CAS 抢），新来的不能插队，只能排到队尾。\n4. 退出条件：被移交者拿到锁后，如果它是队列里最后一个，或者它的等待时间已 <1ms，就切回正常模式 —— 因为每次移交都有调度和上下文切换开销，吞吐不如正常模式。\n5. RWMutex：写锁优先 —— 有写者等待时新的读者要排队，防写者饿死。\n6. 补充：TryLock 不进等待队列，失败直接返回 false，别在热路径拿它当自旋锁。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        },
+        {
+          "type": "flashcard",
+          "question": "atomic 和 mutex 怎么选？CAS 底层是什么？",
+          "answer": "1. 选择：单个变量、单一不变式（计数器、标志位、指针替换）→ atomic，纳秒级、无锁；需要保护多个变量之间的不变式、临界区有复杂逻辑、需要阻塞等待 → Mutex。\n2. CAS 底层：CPU 原子指令（x86 LOCK CMPXCHG，ARM LDAXR/STLXR 独占监视），\"比较相等则写、否则不改并返回旧值\"，失败即重试形成自旋 —— 所以高争用时 CAS 反而费 CPU。\n3. atomic.Value：Load/Store 任意类型，但类型必须固定（首次 Store 后换类型 panic）、不能存 nil（Store(nil) panic）、存进去的值应当不可变。\n4. ABA：atomic 存指针时，值被改过又改回来察觉不到；需要版本号或退到 mutex。\n5. 性能：Mutex 无竞争时也只是几步 atomic（快路径）；有竞争则 futex 睡眠/唤醒，μs 级。\"atomic 一定更快\"只在低竞争单变量时成立，伪共享下 atomic 还会更慢。\n6. 坑：atomic 不提供多变量一致性；同一变量不要混用不同宽度的访问；跑 go test -race 与 go vet。",
+          "tags": [
+            "Go",
+            "面试",
+            "语言细节"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Go 面试自测（25题）",
+      "questions": [
+        {
+          "type": "single",
+          "question": "一个 goroutine 刚创建时的初始栈大小约为？",
+          "options": [
+            "2KB",
+            "8KB",
+            "64KB",
+            "1MB"
+          ],
+          "answer": "A",
+          "explanation": "A（2KB）。按需倍增扩张、收缩，这是它比线程轻量的关键；线程栈通常固定 1~8MB。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "len(\"你好\") 的结果是？",
+          "options": [
+            "2",
+            "6",
+            "依编译器而定",
+            "运行时随机"
+          ],
+          "answer": "B",
+          "explanation": "B（6）。len 对 string 返回字节数（UTF-8 每个汉字 3 字节），字符数要用 utf8.RuneCountInString 或 len([]rune(s))。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "两个 goroutine 同时读写同一个 map 会怎样？",
+          "options": [
+            "返回 error",
+            "后者覆盖前者",
+            "抛 fatal error，recover 不住",
+            "自动加锁"
+          ],
+          "answer": "C",
+          "explanation": "C。map 不是 thread-safe，concurrent map writes 走的是 throw 而非 panic，只能杀进程；要并发就用 sync.Map 或自己加锁。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "下面哪个一定会让变量逃逸到堆上？",
+          "options": [
+            "变量在两个分支里都被赋值",
+            "函数返回局部变量的指针",
+            "变量是 struct 类型",
+            "变量被 fmt.Println 打印过一次"
+          ],
+          "answer": "B",
+          "explanation": "B。栈帧随函数返回失效，指针要活下来就必须上堆。go build -gcflags=-m 可验证。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "defer fmt.Println(x) 里的 x 什么时候求值？",
+          "options": [
+            "函数返回时",
+            "defer 语句执行时（立即求值，值被拷贝）",
+            "defer 执行时",
+            "不确定"
+          ],
+          "answer": "B",
+          "explanation": "B。所以想拿最终值要用闭包：defer func(){ fmt.Println(x) }()。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "下面代码里 e == nil 的值是？\n\nvar p *MyErr = nil   // MyErr 实现了 error 接口\nvar e error = p",
+          "options": [
+            "true",
+            "false",
+            "编译期报错",
+            "取决于 MyErr 是否有指针方法"
+          ],
+          "answer": "B",
+          "explanation": "B（false）。接口 = (类型, 值) 二元组，(类型=*MyErr, 值=nil) 整体不为 nil，这是「nil 接口 ≠ nil 指针」的经典坑。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "已关闭的 channel，继续发送和接收分别会？",
+          "options": [
+            "发送 panic，接收拿到零值且 ok=false",
+            "都 panic",
+            "都阻塞",
+            "发送阻塞，接收零值"
+          ],
+          "answer": "A",
+          "explanation": "A。close 后再 send 会 panic；receive 立刻返回零值，用 v, ok := <-ch 判断。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "sync.Pool 里的对象什么时候可能被丢掉？",
+          "options": [
+            "永远不会",
+            "只有在手动 Put(nil) 时",
+            "GC 时可能被清空",
+            "30 秒后自动过期"
+          ],
+          "answer": "C",
+          "explanation": "C。Pool 是「临时对象缓存」不是「对象池容量保证」，所以拿出来的对象必须自己重置。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "sync.Mutex 的饥饿模式主要解决什么问题？",
+          "options": [
+            "降低锁本身占用的内存",
+            "让等得最久的 goroutine 在解锁时直接拿到锁，避免长期抢不到（尾部延迟）",
+            "让多个读操作可以同时持锁",
+            "让锁变成可重入"
+          ],
+          "answer": "B",
+          "explanation": "B。正常模式下新来的 goroutine 能在 CAS 上「插队」，排队久的可能一直抢不到；饥饿模式把锁直接交给队首 waiter，代价是吞吐略降。Go 1.9 引入。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "select 有多个 case 同时就绪时？",
+          "options": [
+            "选第一个",
+            "随机选一个",
+            "全部执行",
+            "阻塞"
+          ],
+          "answer": "B",
+          "explanation": "B。Go 运行时用伪随机打散，防止固定顺序造成饥饿；有 default 时整体不阻塞。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "GOGC=100 的含义是？",
+          "options": [
+            "GC 每秒最多跑 100 次",
+            "堆增长到上次 GC 后存活堆的 2 倍时触发 GC",
+            "保留 100MB 堆",
+            "使用 100 个 GC 线程"
+          ],
+          "answer": "B",
+          "explanation": "B。目标堆 = 存活堆 ×(1+100/100)；Go 1.19+ 还可用 GOMEMLIMIT 做软上限。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "single",
+          "question": "关于 context.WithTimeout，下面哪个是必须做的？",
+          "options": [
+            "一定要在 goroutine 里用",
+            "拿到 ctx 后必须调用 cancel 释放资源",
+            "必须配合 WaitGroup",
+            "超时后会自动重启任务"
+          ],
+          "answer": "B",
+          "explanation": "B。WithTimeout 返回的第二个值就是取消函数；不调用会让 timer 和父子链一直挂着（静态检查 lostcancel 会报）。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "单选"
+          ]
+        },
+        {
+          "type": "fill",
+          "question": "从 Go 1.22 起，for i := range 10 里的 i 每次迭代都是 ______ 的变量。",
+          "answer": "新|独立|新（独立）",
+          "explanation": "新（独立）。修掉了「循环变量共享」这个历史坑，老版本闭包里捕获的是同一个变量。生效条件是 go.mod 里 go 指令 ≥ 1.22，老模块仍按旧语义编译。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "填空"
+          ]
+        },
+        {
+          "type": "fill",
+          "question": "GMP 中 P 的核心作用是持有 ______ 队列，减少全局队列的锁竞争。",
+          "answer": "本地可运行|local runq|本地可运行队列|本地队列",
+          "explanation": "本地可运行（local runq）。工作窃取时从别的 P 偷一半。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "填空"
+          ]
+        },
+        {
+          "type": "fill",
+          "question": "并发标记期间用户协程改写指针，若没有额外保护，仍被引用的新对象会被当成白色回收，这种错误叫 ______。",
+          "answer": "漏标",
+          "explanation": "漏标。三色标记的并发前提是「已标黑的对象不会再指向白对象」；用户协程把白对象挂到黑对象上又不通知 GC，这个白对象就会被漏标并回收。反过来把该回收的标成存活叫「多标」（只是浮动垃圾，浪费内存不致命）。Go 1.8 起用混合写屏障堵这个洞，代价是每次指针写多一小段代码。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "填空"
+          ]
+        },
+        {
+          "type": "fill",
+          "question": "想零拷贝把 string 转成 []byte，要借助 unsafe，但绝对不能 ______ 这块内存。",
+          "answer": "修改|写|写入|修改（写）",
+          "explanation": "修改（写）。string 底层是只读的，常量字符串的数据在只读段，写会 panic 或破坏共享同一块内存的所有字符串。\n\n追问「那 GC 会不会把底层数组收走」：unsafe.Slice / unsafe.String（1.17/1.20+）返回的指针是 unsafe.Pointer，GC 能追踪，只要结果还被引用就不会回收；真正会悬空的是把指针存成 uintptr 的写法，GC 看不见那条引用。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "填空"
+          ]
+        },
+        {
+          "type": "fill",
+          "question": "调度器每 61 次调度会强制从全局队列取一次 G，目的是防止全局队列里的 G ______。",
+          "answer": "饿死|长期得不到执行|饥饿",
+          "explanation": "饿死（长期得不到执行）。大多数 G 都在 P 的本地队列，本地一直有活时全局队列永远排不上；61 取奇数是为了避免和固定周期共振。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "填空"
+          ]
+        },
+        {
+          "type": "fill",
+          "question": "结构体字段按 ______ 到 ______ 排列可以减少 padding。",
+          "answer": "大→小|大 → 小|从大到小|大->小",
+          "explanation": "大 → 小（按对齐要求从大到小）。编译器不会替你重排，unsafe.Sizeof 可验证：{bool;int64;bool} 是 24 字节，{int64;bool;bool} 是 16 字节。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "填空"
+          ]
+        },
+        {
+          "type": "fill",
+          "question": "限制 errgroup 并发数用 ______ 方法。",
+          "answer": "SetLimit|SetLimit(n)|SetLimit()",
+          "explanation": "SetLimit(n)（x/sync 新版；老代码里常见用带缓冲 channel 当信号量）。配套要知道：Add 必须在 go 语句之前，否则 Wait 可能先看到 0 直接返回。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "填空"
+          ]
+        },
+        {
+          "type": "fill",
+          "question": "GC 的 STW 现在只发生在标记阶段的 ______ 和标记终止。",
+          "answer": "开始|标记准备|开始（标记准备）|Mark Setup",
+          "explanation": "开始（标记准备 / Mark Setup）。三阶段：标记准备（短 STW）→ 并发标记 → 标记终止（短 STW）→ 并发清扫。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "填空"
+          ]
+        },
+        {
+          "type": "true_false",
+          "question": "nil map 可以读、可以 delete、但不能写入。",
+          "answer": true,
+          "explanation": "对。写会 panic（assignment to entry in nil map），所以初始化别忘 make。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "判断"
+          ]
+        },
+        {
+          "type": "true_false",
+          "question": "调用 runtime.GC() 可以回收泄漏的 goroutine。",
+          "answer": false,
+          "explanation": "错。泄漏的 goroutine 永远阻塞在没人配合的 channel/锁上，栈和它引用的对象都回收不了；GC 只管不可达对象，不管阻塞的 G。排查三段式：goroutine profile 按栈聚合 → 看同一条栈数量是否单调增长 → 回代码找那个该关没关的 channel。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "判断"
+          ]
+        },
+        {
+          "type": "true_false",
+          "question": "子 goroutine 里 panic，用外层 recover() 捕获不到。",
+          "answer": true,
+          "explanation": "对。recover 只对同一 goroutine 的 panic 有效，子 goroutine 要自己 defer recover，否则整个进程崩。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "判断"
+          ]
+        },
+        {
+          "type": "true_false",
+          "question": "在 select 循环里用 time.After 会有定时器堆积风险。",
+          "answer": true,
+          "explanation": "对。1.23 之前未触发的 timer 不会被 GC 回收，高频循环要改用 time.NewTimer + Reset（或直接用一个 NewTicker）。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "判断"
+          ]
+        },
+        {
+          "type": "true_false",
+          "question": "atomic.Value 可以先后存不同的类型。",
+          "answer": false,
+          "explanation": "错。三条硬规则：第一次 Store 就锁死类型，换类型直接 panic；不能存 nil；用后不可复制（go vet 的 copylocks 查的就是这个）。要锁类型用泛型版 atomic.Pointer[T]。",
+          "tags": [
+            "Go",
+            "面试",
+            "自测",
+            "判断"
+          ]
+        }
+      ]
+    }
+  ]
+}
