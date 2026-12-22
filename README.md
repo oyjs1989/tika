@@ -281,6 +281,16 @@ deck,type,question,options,answer,explanation,tags
 - 如果同一 ID 的解析或标签发生变化，会更新题目内容，但保留已有的复习进度。
 - 牌组名来自题目的 `deck` 字段；没有时使用文件名。通过 `decks` 嵌套导入时，使用嵌套牌组名。
 
+## 用 AI 生成题库
+
+仓库内置了 `generating-tika-cards` skill（`.agents/skills/generating-tika-cards/SKILL.md`），供支持项目 skill 的 AI 代理使用。需要新题库时，可以直接要求 AI「按题卡格式生成 10 道 XX 题，写入 `sample-data/xx.json`」；它会按上面的 JSON / CSV 规范出题，并在写入后运行校验脚本检查字段、答案和重复题。格式细则在 `.agents/skills/generating-tika-cards/references/card-format.md`。
+
+校验脚本也可以在仓库根目录手动运行：
+
+```powershell
+node .agents/skills/generating-tika-cards/scripts/validate-cards.mjs sample-data/xx.json
+```
+
 ## 复习算法
 
 应用使用基于遗忘曲线的简化间隔重复调度（受 Anki 学习步与 SM-2 启发）：先用短间隔覆盖遗忘最初最快的阶段，再根据每张卡的实际反馈用 ease 因子动态拉长间隔，而不是照搬一张固定的「艾宾浩斯复习表」。
@@ -329,6 +339,7 @@ app/src/main/java/com/tika/app/
 └── ui/              Compose 界面（首页、题库、复习、AI、设置）
 app/src/test/        调度、解析、判题、统计与编码单元测试
 sample-data/         示例 JSON / CSV
+.agents/skills/      仓库内 AI skills（generating-tika-cards：按题库格式出题与校验）
 ```
 
 ## 验证记录
