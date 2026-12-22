@@ -76,4 +76,51 @@ class ReviewSessionTest {
         assertEquals("q2", review.currentId)
         assertEquals(2, review.groupNumber)
     }
+
+    @Test
+    fun withoutRemovesCardBeforeCurrentAndKeepsTheSameCurrentCard() {
+        val review = session(listOf("q1", "q2", "q3")).advance("q1", reinsert = false)
+        assertEquals("q2", review.currentId)
+
+        val pruned = review.without("q1")
+        assertEquals("q2", pruned.currentId)
+        assertEquals(0, pruned.groupIndex)
+        assertEquals(0, pruned.position)
+        assertEquals(listOf(listOf("q2", "q3")), pruned.groups)
+    }
+
+    @Test
+    fun withoutCurrentCardMovesToNextCardOrNextGroup() {
+        val atMiddle = session(listOf("q1", "q2", "q3")).advance("q1", reinsert = false)
+        assertEquals("q2", atMiddle.currentId)
+
+        val nextInGroup = atMiddle.without("q2")
+        assertEquals("q3", nextInGroup.currentId)
+        assertEquals(1, nextInGroup.groupNumber)
+
+        val lastInGroup = session(listOf("q1", "q2"), listOf("q3"))
+            .advance("q1", reinsert = false)
+        assertEquals("q2", lastInGroup.currentId)
+
+        val nextGroup = lastInGroup.without("q2")
+        assertEquals("q3", nextGroup.currentId)
+        assertEquals(2, nextGroup.groupNumber)
+        assertEquals(listOf(listOf("q1"), listOf("q3")), nextGroup.groups)
+    }
+
+    @Test
+    fun withoutRemovingTheLastRemainingCardFinishesTheQueue() {
+        val review = session(listOf("q1"))
+        val pruned = review.without("q1")
+
+        assertTrue(pruned.finished)
+        assertNull(pruned.currentId)
+        assertTrue(pruned.groups.isEmpty())
+    }
+
+    @Test
+    fun withoutIgnoresCardsThatAreNotQueued() {
+        val review = session(listOf("q1", "q2"))
+        assertEquals(review, review.without("q3"))
+    }
 }

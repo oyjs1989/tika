@@ -34,7 +34,7 @@ fun DecksScreen(
     onEndReview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pausedSession = state.session?.takeIf { !it.finished }
+    val pausedSession = state.pausedSessionFor(null)
     val subtitle = when {
         state.importing -> "正在导入题库…"
         state.questions.isEmpty() -> "从本地导入你的第一份题库"

@@ -89,7 +89,7 @@ fun AiScreen(
         searchCapability.available -> searchCapability.label
         else -> "联网搜索未生效"
     }
-    val pausedSession = state.session?.takeIf { !it.finished }
+    val pausedSession = state.pausedSessionFor(null)
     var input by remember { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -681,6 +681,7 @@ private fun CardActionProposal(
 private fun searchLabel(message: ChatMessage): String = when {
     message.searchBackend == ChatSearchBackend.NATIVE -> "已联网搜索（原生）"
     message.searchBackend == ChatSearchBackend.FALLBACK -> "已联网搜索（博查兜底）"
+    message.searchBackend == ChatSearchBackend.KEYLESS -> "已联网搜索（免 Key 网页搜索）"
     message.usedWebSearch -> "已联网搜索"
     else -> ""
 }

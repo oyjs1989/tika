@@ -27,6 +27,20 @@ object QuestionGrader {
         }
     }
 
+    /**
+     * 客观题（选择、判断、填空）提交后已经能判定对错，直接据此定档：
+     * 答对按「会」、答错按「重来」，不再让用户自评掌握程度。
+     * 记忆卡没有客观对错，返回 null，由用户翻面后自评。
+     */
+    fun autoGrade(question: Question, correct: Boolean?): Grade? =
+        if (!question.type.isObjective) {
+            null
+        } else if (correct == true) {
+            Grade.GOOD
+        } else {
+            Grade.AGAIN
+        }
+
     fun correctAnswerText(question: Question): String = when (question.type) {
         QuestionType.TRUE_FALSE -> {
             when (question.correct.firstOrNull()) {

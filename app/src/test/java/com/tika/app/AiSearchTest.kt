@@ -1,8 +1,11 @@
 package com.tika.app
 
+import com.tika.app.ai.AiException
 import com.tika.app.ai.AiSearch
 import com.tika.app.ai.OpenAiClient
 import com.tika.app.ai.WebSearchBackend
+import com.tika.app.ai.WebSearchFallback
+import com.tika.app.model.AiSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -46,17 +49,43 @@ class AiSearchTest {
     }
 
     @Test
-    fun providerWithoutNativeAdapterUsesBochaFallbackWhenKeyIsConfigured() {
+    fun providerWithoutNativeAdapterUsesBochaOrKeylessFallback() {
         val withKey = AiSearch.capability("https://api.siliconflow.cn/v1", "bocha-key")
         assertEquals(WebSearchBackend.FALLBACK, withKey.backend)
         assertTrue(withKey.available)
         assertFalse(withKey.native)
         assertTrue(withKey.label.contains("博查"))
+        assertTrue(withKey.hint.contains("必应"))
 
         val withoutKey = AiSearch.capability("https://api.siliconflow.cn/v1", "")
-        assertEquals(WebSearchBackend.NONE, withoutKey.backend)
-        assertFalse(withoutKey.available)
+        assertEquals(WebSearchBackend.FALLBACK, withoutKey.backend)
+        assertTrue(withoutKey.available)
+        assertFalse(withoutKey.native)
+        assertTrue(withoutKey.label.contains("免 Key"))
+        assertTrue(withoutKey.hint.contains("无需配置 API Key"))
         assertNull(AiSearch.nativeAdapter("http://localhost:11434/v1"))
+    }
+
+    @Test
+    fun nativeSearchFailureFallsBackForAnyErrorShape() {
+        val settings = AiSettings(
+            baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+            model = "deepseek-v4-1-flash-economy-261214",
+            bochaApiKey = "bocha-key"
+        )
+        val errors = listOf(
+            AiException("接口返回 403：Access denied for web search.", httpCode = 403),
+            AiException("接口返回 500：server error", httpCode = 500),
+            AiException("接口返回错误：ToolNotOpen"),
+            AiException("请求超时，请检查网络或接口地址。")
+        )
+        errors.forEach { error ->
+            assertEquals(WebSearchFallback.BOCHA, AiSearch.fallbackAfterNativeFailure(error, settings))
+        }
+        assertEquals(
+            WebSearchFallback.KEYLESS,
+            AiSearch.fallbackAfterNativeFailure(errors.first(), settings.copy(bochaApiKey = ""))
+        )
     }
 
     @Test

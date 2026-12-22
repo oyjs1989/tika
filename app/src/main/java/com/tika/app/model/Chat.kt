@@ -15,7 +15,8 @@ enum class ChatRole(val wire: String) {
 
 enum class ChatSearchBackend(val wire: String) {
     NATIVE("native"),
-    FALLBACK("fallback");
+    FALLBACK("fallback"),
+    KEYLESS("keyless");
 
     companion object {
         fun fromWire(raw: String?): ChatSearchBackend? = entries.firstOrNull { it.wire == raw }

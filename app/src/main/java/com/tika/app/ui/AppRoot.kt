@@ -169,8 +169,8 @@ fun AppRoot(
                                 deckName = deckName,
                                 onBack = viewModel::closeDeck,
                                 onStartReview = { deck, tag -> viewModel.startReview(deck, tag) },
-                                onResumeReview = viewModel::resumeReview,
-                                onEndReview = viewModel::discardReview,
+                                onResumeReview = { viewModel.resumeReview(deckName) },
+                                onEndReview = { viewModel.discardReview(deckName) },
                                 onResetProgress = viewModel::resetDeckProgress,
                                 onDeleteDeck = viewModel::deleteDeck,
                                 onUpdateDeckSettings = viewModel::updateDeckSettings,
@@ -184,8 +184,8 @@ fun AppRoot(
                                     onPickFiles = pickFiles,
                                     onLoadSample = viewModel::importSample,
                                     onStartReview = { viewModel.startReview(null) },
-                                    onResumeReview = viewModel::resumeReview,
-                                    onEndReview = viewModel::discardReview,
+                                    onResumeReview = { viewModel.resumeReview(null) },
+                                    onEndReview = { viewModel.discardReview(null) },
                                     onOpenDeck = viewModel::openDeck,
                                     onSeeAllDecks = { viewModel.selectTab(Tab.DECKS) },
                                     modifier = Modifier.fillMaxSize()
@@ -196,8 +196,8 @@ fun AppRoot(
                                     onPickFiles = pickFiles,
                                     onLoadSample = viewModel::importSample,
                                     onOpenDeck = viewModel::openDeck,
-                                    onResumeReview = viewModel::resumeReview,
-                                    onEndReview = viewModel::discardReview,
+                                    onResumeReview = { viewModel.resumeReview(null) },
+                                    onEndReview = { viewModel.discardReview(null) },
                                     modifier = Modifier.fillMaxSize()
                                 )
 
@@ -208,8 +208,8 @@ fun AppRoot(
                                     onDismissContext = viewModel::dismissAiContext,
                                     onApplyCardAction = viewModel::applyAiAction,
                                     onOpenSettings = { viewModel.selectTab(Tab.SETTINGS) },
-                                    onResumeReview = viewModel::resumeReview,
-                                    onEndReview = viewModel::discardReview,
+                                    onResumeReview = { viewModel.resumeReview(null) },
+                                    onEndReview = { viewModel.discardReview(null) },
                                     modifier = Modifier.fillMaxSize()
                                 )
 

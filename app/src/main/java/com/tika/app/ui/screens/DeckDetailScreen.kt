@@ -62,6 +62,7 @@ import com.tika.app.model.Question
 import com.tika.app.model.parseTagInput
 import com.tika.app.model.settingsFor
 import com.tika.app.ui.AppUiState
+import com.tika.app.ui.components.EmphasisText
 import com.tika.app.ui.components.Pill
 import com.tika.app.ui.components.ResumeReviewBanner
 import com.tika.app.ui.components.TikaCard
@@ -85,7 +86,7 @@ fun DeckDetailScreen(
 ) {
     val deck = state.decks.firstOrNull { it.name == deckName }
     val questions = state.questions.filter { it.deck == deckName }
-    val pausedSession = state.session?.takeIf { !it.finished }
+    val pausedSession = state.pausedSessionFor(deckName)
     val deckSettings = state.deckSettings.settingsFor(deckName)
     var selectedTag by remember(deckName) { mutableStateOf<String?>(null) }
     var editingTagsQuestion by remember(deckName) { mutableStateOf<Question?>(null) }
@@ -144,7 +145,6 @@ fun DeckDetailScreen(
             return@Column
         }
 
-        val pausedHere = pausedSession != null && pausedSession.deck == deckName
         val now = System.currentTimeMillis()
         val availableNow = if (activeTag == null) {
             deck.due + deck.newRemaining
@@ -160,15 +160,14 @@ fun DeckDetailScreen(
             ).size
         }
         val startLabel = when {
-            pausedHere -> "继续本牌组复习"
-            pausedSession != null -> "先处理上次复习"
+            pausedSession != null -> "继续本牌组复习"
             availableNow == 0 && activeTag != null -> "标签 #$activeTag 没有可复习的题目"
             availableNow == 0 -> "当前没有可复习的题目"
             activeTag != null -> "开始复习 · #$activeTag"
             else -> "开始本牌组复习"
         }
-        val startEnabled = if (pausedSession != null) pausedHere else availableNow > 0
-        val startAction: () -> Unit = if (pausedHere) {
+        val startEnabled = if (pausedSession != null) true else availableNow > 0
+        val startAction: () -> Unit = if (pausedSession != null) {
             onResumeReview
         } else {
             { onStartReview(deckName, activeTag) }
@@ -745,7 +744,7 @@ private fun QuestionRow(
                     color = scheme.primary
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(
+                EmphasisText(
                     text = QuestionGrader.correctAnswerText(question),
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurface
@@ -758,7 +757,7 @@ private fun QuestionRow(
                         color = scheme.primary
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(
+                    EmphasisText(
                         text = question.explanation,
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant

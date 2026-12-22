@@ -22,6 +22,11 @@ data class AiQuestionContext(
     val deck: String = ""
 )
 
+/** 外层（今日 / 题库 / AI）的复习范围；牌组内则使用牌组名作为范围键。 */
+const val ALL_DECKS_REVIEW_SCOPE = ""
+
+fun reviewScopeKey(deck: String?): String = deck ?: ALL_DECKS_REVIEW_SCOPE
+
 data class ReviewSession(
     val deck: String?,
     val groups: List<List<String>>,
@@ -68,6 +73,66 @@ data class ReviewSession(
         }
         return copy(groups = nextGroups, groupIndex = nextGroup, position = nextPosition)
     }
+
+    /**
+     * 从暂停队列中移除一张已经在其它复习范围里评过分的卡片，
+     * 避免恢复这个队列时把同一张卡再做一遍。
+     */
+    fun without(questionId: String): ReviewSession {
+        if (groups.none { questionId in it }) return this
+        if (finished) {
+            val remaining = groups.map { it.filterNot { id -> id == questionId } }
+                .filter { it.isNotEmpty() }
+            return copy(groups = remaining, groupIndex = remaining.size, position = 0)
+        }
+
+        val newGroups = mutableListOf<List<String>>()
+        var currentGroupNewIndex = -1
+        var currentPosition = 0
+        var resolved = false
+
+        groups.forEachIndexed { index, group ->
+            val cleaned = if (questionId in group) {
+                group.filterNot { id -> id == questionId }
+            } else {
+                group
+            }
+            when {
+                index < groupIndex -> if (cleaned.isNotEmpty()) newGroups.add(cleaned)
+
+                index == groupIndex -> if (cleaned.isEmpty()) {
+                    // 当前组只有这一张卡；改为从后续组继续。
+                } else {
+                    currentGroupNewIndex = newGroups.size
+                    currentPosition = position - group.take(position).count { it == questionId }
+                    newGroups.add(cleaned)
+                    resolved = true
+                }
+
+                else -> if (cleaned.isNotEmpty()) {
+                    if (!resolved) {
+                        currentGroupNewIndex = newGroups.size
+                        currentPosition = 0
+                        resolved = true
+                    }
+                    newGroups.add(cleaned)
+                }
+            }
+        }
+
+        if (!resolved) {
+            return copy(groups = newGroups, groupIndex = newGroups.size, position = 0)
+        }
+        if (currentPosition >= newGroups[currentGroupNewIndex].size) {
+            val next = currentGroupNewIndex + 1
+            return copy(
+                groups = newGroups,
+                groupIndex = if (next < newGroups.size) next else newGroups.size,
+                position = 0
+            )
+        }
+        return copy(groups = newGroups, groupIndex = currentGroupNewIndex, position = currentPosition)
+    }
 }
 
 data class ImportSummary(
@@ -105,9 +170,21 @@ data class AppUiState(
     val aiTest: AiTestState = AiTestState(),
     val tab: Tab = Tab.TODAY,
     val openDeck: String? = null,
-    val session: ReviewSession? = null,
+    /** 每个复习范围（全部牌组 / 某个牌组）各自保留的复习队列。 */
+    val reviewSessions: Map<String, ReviewSession> = emptyMap(),
+    /** 当前正在展示（或暂停）的复习范围键；为 null 表示当前没有活动复习。 */
+    val activeReviewKey: String? = null,
     val showReview: Boolean = false,
     val importing: Boolean = false,
     val importSummary: ImportSummary? = null,
     val message: String? = null
-)
+) {
+    val session: ReviewSession? get() = activeReviewKey?.let { reviewSessions[it] }
+
+    /**
+     * 当前界面范围对应的暂停队列：外层只返回「全部牌组」，牌组详情只返回该牌组。
+     * 不同范围的队列互不串用。
+     */
+    fun pausedSessionFor(deck: String?): ReviewSession? =
+        reviewSessions[reviewScopeKey(deck)]?.takeIf { !it.finished }
+}

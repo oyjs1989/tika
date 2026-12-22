@@ -299,7 +299,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "优先使用模型服务商自带的搜索；服务商判定原生不可用或当前模型不支持时，使用博查 Web Search 兜底。",
+                            text = "优先使用模型服务商自带的搜索；原生不可用时自动使用免 Key 网页搜索（必应 / DuckDuckGo / 维基百科）。配置博查 Key 后优先用博查。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -310,11 +310,7 @@ fun SettingsScreen(
                     )
                 }
                 Text(
-                    text = if (searchCapability.native) {
-                        "当前服务商：${searchCapability.label}。${searchCapability.hint}"
-                    } else {
-                        searchCapability.hint
-                    },
+                    text = "当前搜索方式：${searchCapability.label}。${searchCapability.hint}",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (webSearchEnabled && !searchCapability.available) {
                         MaterialTheme.colorScheme.error
@@ -327,10 +323,10 @@ fun SettingsScreen(
                     onValueChange = { bochaKey = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("博查搜索 API Key（兜底）") },
+                    label = { Text("博查搜索 API Key（可选）") },
                     placeholder = { Text("sk-…，可选") },
                     supportingText = {
-                        Text("原生搜索不可用或当前模型不支持时使用；保存在本机，不加密。")
+                        Text("配置后原生搜索不可用时优先用博查；未配置或博查失败时自动使用免 Key 网页搜索。Key 保存在本机，不加密。")
                     },
                     visualTransformation = if (showBochaKey) {
                         VisualTransformation.None
@@ -468,7 +464,7 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "AI 与搜索请求直接从手机发出，不经过任何中间服务器；开启联网搜索时，问题会发送给当前模型服务商的原生搜索，或发送给博查搜索 API，搜索结果会随对话发送给模型。API Key 保存在应用私有的 SharedPreferences 中，未额外加密。",
+                    text = "AI 与搜索请求直接从手机发出，不经过任何中间服务器；开启联网搜索时，问题会发送给当前模型服务商的原生搜索，或发送给博查搜索 API，或发送给免 Key 的必应 / DuckDuckGo / 维基百科，搜索结果会随对话发送给模型。API Key 保存在应用私有的 SharedPreferences 中，未额外加密。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

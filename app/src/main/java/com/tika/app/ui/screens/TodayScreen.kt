@@ -64,7 +64,7 @@ fun TodayScreen(
     val dateText = LocalDate.now().format(
         DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)
     )
-    val pausedSession = state.session?.takeIf { !it.finished }
+    val pausedSession = state.pausedSessionFor(null)
     val isEmpty = state.questions.isEmpty()
     val available = state.today.available
     val displayCount = pausedSession?.remaining ?: available

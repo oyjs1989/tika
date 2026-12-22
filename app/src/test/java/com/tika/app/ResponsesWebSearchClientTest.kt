@@ -12,6 +12,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -220,6 +221,29 @@ class ResponsesWebSearchClientTest {
         assertEquals(400, thrown!!.httpCode)
         assertTrue(thrown.message!!.contains("400"))
         assertTrue(thrown.message!!.contains("not enabled"))
+    }
+
+    @Test
+    fun responseBodyErrorIsSurfacedWithoutHttpCode() {
+        var thrown: AiException? = null
+        try {
+            ResponsesWebSearchClient.parseResponse(
+                """
+                {
+                  "status": "failed",
+                  "error": {
+                    "code": "ToolNotOpen",
+                    "message": "Your account has not activated web search."
+                  }
+                }
+                """.trimIndent()
+            )
+        } catch (e: AiException) {
+            thrown = e
+        }
+        assertNotNull(thrown)
+        assertNull(thrown!!.httpCode)
+        assertTrue(thrown.message!!.contains("not activated"))
     }
 
     @Test

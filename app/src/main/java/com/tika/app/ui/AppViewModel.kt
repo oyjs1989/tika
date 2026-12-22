@@ -12,6 +12,7 @@ import com.tika.app.ai.AiMessage
 import com.tika.app.ai.AiSearch
 import com.tika.app.ai.BochaSearchClient
 import com.tika.app.ai.CardActionProtocol
+import com.tika.app.ai.KeylessWebSearchClient
 import com.tika.app.ai.MemoryCoach
 import com.tika.app.ai.OpenAiClient
 import com.tika.app.ai.WebSearchResult
@@ -319,17 +320,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        val scopeKey = reviewScopeKey(deck)
+        val session = ReviewSession(
+            deck = deck,
+            groups = groups,
+            tag = tag,
+            startedAt = now,
+            returnTab = returnTab,
+            returnDeck = returnDeck
+        )
         _uiState.update {
             derive(
                 it.copy(
-                    session = ReviewSession(
-                        deck = deck,
-                        groups = groups,
-                        tag = tag,
-                        startedAt = now,
-                        returnTab = returnTab,
-                        returnDeck = returnDeck
-                    ),
+                    reviewSessions = it.reviewSessions + (scopeKey to session),
+                    activeReviewKey = scopeKey,
                     showReview = true,
                     tab = returnTab,
                     openDeck = returnDeck
@@ -347,26 +351,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showReview = false) }
     }
 
-    fun resumeReview() {
-        if (_uiState.value.session == null) return
-        _uiState.update { it.copy(showReview = true) }
+    /**
+     * 继续指定范围的暂停队列。
+     * 外层传 null（全部牌组），牌组详情传牌组名；没有对应范围的暂停队列时不动作。
+     */
+    fun resumeReview(deck: String? = null) {
+        val key = reviewScopeKey(deck)
+        _uiState.update { state ->
+            val target = state.reviewSessions[key]?.takeIf { !it.finished }
+                ?: return@update state
+            state.copy(activeReviewKey = key, showReview = true)
+        }
     }
 
-    /** 放弃尚未完成的复习队列，但保留已经写入的单题进度。 */
-    fun discardReview() {
+    /**
+     * 放弃指定范围尚未完成的复习队列，但保留已经写入的单题进度。
+     * 不会影响其他范围（例如牌组内结束不会丢掉外层的全部牌组队列）。
+     */
+    fun discardReview(deck: String? = null) {
+        val key = reviewScopeKey(deck)
         _uiState.update { state ->
-            if (state.session == null) state else state.copy(session = null, showReview = false)
+            if (state.reviewSessions[key] == null) return@update state
+            val activeRemoved = state.activeReviewKey == key
+            state.copy(
+                reviewSessions = state.reviewSessions - key,
+                activeReviewKey = if (activeRemoved) null else state.activeReviewKey,
+                showReview = if (activeRemoved) false else state.showReview
+            )
         }
     }
 
     fun exitReview() {
         _uiState.update { state ->
             val session = state.session
+            val key = state.activeReviewKey
             val targetDeck = session?.returnDeck?.takeIf { deck ->
                 state.questions.any { it.deck == deck }
             }
             state.copy(
-                session = null,
+                reviewSessions = if (key != null) state.reviewSessions - key else state.reviewSessions,
+                activeReviewKey = null,
                 showReview = false,
                 tab = session?.returnTab ?: state.tab,
                 openDeck = targetDeck
@@ -377,13 +401,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun gradeCurrent(questionId: String, grade: Grade, answerCorrect: Boolean?) {
         val state = _uiState.value
         val session = state.session ?: return
+        val activeKey = state.activeReviewKey ?: return
         if (session.currentId != questionId) return
         val question = state.questions.firstOrNull { it.id == questionId } ?: return
 
         val now = System.currentTimeMillis()
-        val previous = state.progress[questionId] ?: CardProgress(questionId)
-        val updated = Scheduler.schedule(previous, grade, now)
         val objective = question.type.isObjective
+        // 客观题的对错已经由作答判定，统一按对错定档，不接受界面传入的自评档位。
+        val effectiveGrade = if (objective) {
+            if (answerCorrect == true) Grade.GOOD else Grade.AGAIN
+        } else {
+            grade
+        }
+        val previous = state.progress[questionId] ?: CardProgress(questionId)
+        val updated = Scheduler.schedule(previous, effectiveGrade, now)
         val correctForStats = if (objective) {
             answerCorrect == true
         } else {
@@ -400,7 +431,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
 
         // 重来 / 学习步中的困难卡回到当前组末尾；整组通过后才进入下一组。
-        val reinsert = grade == Grade.AGAIN || (grade == Grade.HARD && updated.intervalDays < 1.0)
+        val reinsert = effectiveGrade == Grade.AGAIN ||
+            (effectiveGrade == Grade.HARD && updated.intervalDays < 1.0)
         val advanced = session.advance(questionId, reinsert)
         val updatedSession = advanced.copy(
             graded = session.graded + 1,
@@ -409,11 +441,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         _uiState.update {
+            // 同一张卡可能也在其它范围的暂停队列里；那道题已经评过分，就把它从其它队列移除。
+            val otherSessions = it.reviewSessions
+                .filterKeys { key -> key != activeKey }
+                .mapValues { (_, other) -> other.without(questionId) }
+                .filterValues { other -> !other.finished }
             derive(
                 it.copy(
                     progress = it.progress + (questionId to updated),
                     dailyStats = stats,
-                    session = updatedSession
+                    reviewSessions = otherSessions + (activeKey to updatedSession),
+                    activeReviewKey = activeKey
                 )
             )
         }
@@ -527,8 +565,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val removedIds = current.questions.filter { it.deck == name }.map { it.id }.toSet()
         if (removedIds.isEmpty()) return
         val removedSessionKeys = removedIds.map(::questionChatSessionKey).toSet()
-        val sessionAffected = current.session?.allIds?.any { it in removedIds } == true
         _uiState.update { state ->
+            val affectedScopeKeys = state.reviewSessions
+                .filterValues { session -> session.allIds.any { it in removedIds } }
+                .keys + reviewScopeKey(name)
+            val remainingReviewSessions = state.reviewSessions - affectedScopeKeys
+            val reviewActiveRemoved = state.activeReviewKey?.let { it in affectedScopeKeys } == true
             val remainingSessions = state.chatSessions.filterKeys { key -> key !in removedSessionKeys }
             val contextRemoved = state.aiContext?.questionId in removedIds
             val activeRemoved = state.chatSessionKey in removedSessionKeys || contextRemoved
@@ -548,8 +590,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     chatSessionKey = nextSessionKey,
                     chat = nextChat,
                     aiContext = if (contextRemoved) null else state.aiContext,
-                    session = if (sessionAffected) null else state.session,
-                    showReview = if (sessionAffected) false else state.showReview,
+                    reviewSessions = remainingReviewSessions,
+                    activeReviewKey = if (reviewActiveRemoved) null else state.activeReviewKey,
+                    showReview = if (reviewActiveRemoved) false else state.showReview,
                     openDeck = if (state.openDeck == name) null else state.openDeck,
                     message = "已删除牌组「$name」"
                 )
@@ -563,13 +606,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value
         val ids = current.questions.filter { it.deck == name }.map { it.id }.toSet()
         if (ids.isEmpty()) return
-        val sessionAffected = current.session?.allIds?.any { it in ids } == true
-        _uiState.update {
+        _uiState.update { state ->
+            val affectedScopeKeys = state.reviewSessions
+                .filterValues { session -> session.allIds.any { it in ids } }
+                .keys + reviewScopeKey(name)
+            val remainingReviewSessions = state.reviewSessions - affectedScopeKeys
+            val reviewActiveRemoved = state.activeReviewKey?.let { it in affectedScopeKeys } == true
             derive(
-                it.copy(
-                    progress = it.progress.filterKeys { id -> id !in ids },
-                    session = if (sessionAffected) null else it.session,
-                    showReview = if (sessionAffected) false else it.showReview,
+                state.copy(
+                    progress = state.progress.filterKeys { id -> id !in ids },
+                    reviewSessions = remainingReviewSessions,
+                    activeReviewKey = if (reviewActiveRemoved) null else state.activeReviewKey,
+                    showReview = if (reviewActiveRemoved) false else state.showReview,
                     message = "已重置「$name」的学习进度"
                 )
             )
@@ -628,7 +676,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     chat = emptyList(),
                     chatSessions = emptyMap(),
                     chatSessionKey = GENERAL_CHAT_SESSION,
-                    session = null,
+                    reviewSessions = emptyMap(),
+                    activeReviewKey = null,
                     showReview = false,
                     openDeck = null,
                     aiContext = null,
@@ -876,16 +925,57 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             null
         }
-        val useFallback = settings.webSearchEnabled &&
-            nativeAdapter == null &&
-            settings.bochaApiKey.isNotBlank()
 
         aiJob = viewModelScope.launch {
             try {
                 var searchBackend: ChatSearchBackend? = null
-                var usedPlainFallback = nativeSearchBlocked && !useFallback
+                var usedPlainFallback = false
+
+                /**
+                 * 网页搜索兜底：配置了博查 Key 时先试博查，失败后再试免 Key 引擎；
+                 * 全部失败才退回普通对话。reason 是触发兜底的原因（原生失败或直接兜底时为 null）。
+                 */
+                suspend fun answerWithFallbackSearch(reason: AiException?): AiCompletion {
+                    try {
+                        val answer = completeWithFallbackSearch(settings, history, current.aiContext, token)
+                        searchBackend = answer.backend
+                        _uiState.update {
+                            it.copy(
+                                webSearchIssue = reason?.let { cause ->
+                                    webSearchIssueMessage(cause, "已切换到${answer.label}")
+                                }
+                            )
+                        }
+                        return answer.completion
+                    } catch (searchError: AiException) {
+                        usedPlainFallback = true
+                        val detail = searchError.message
+                            ?.replace(Regex("\\s+"), " ")
+                            ?.take(200)
+                            .orEmpty()
+                            .ifBlank { "未知错误" }
+                        _uiState.update {
+                            it.copy(
+                                webSearchIssue = if (reason != null) {
+                                    webSearchIssueMessage(
+                                        reason,
+                                        "备用搜索也失败（$detail），本次已改用普通对话回答，未使用联网搜索"
+                                    )
+                                } else {
+                                    webSearchIssueMessage(
+                                        searchError,
+                                        "本次已改用普通对话回答，未使用联网搜索"
+                                    )
+                                }
+                            )
+                        }
+                        return plainChatCompletion(settings, history, current.aiContext)
+                    }
+                }
+
                 val completion: AiCompletion = when {
                     nativeAdapter != null -> {
+                        _uiState.update { it.copy(aiSearching = true) }
                         try {
                             val result = nativeAdapter.complete(
                                 settings = settings,
@@ -899,49 +989,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 searchBackend = ChatSearchBackend.NATIVE
                             }
                             nativeSearchBlockedForBaseUrl = null
-                            _uiState.update { it.copy(webSearchIssue = null) }
+                            _uiState.update { it.copy(aiSearching = false, webSearchIssue = null) }
                             result
                         } catch (e: AiException) {
-                            if (canFallbackAfterNativeFailure(e, settings)) {
-                                nativeSearchBlockedForBaseUrl = settings.baseUrl.trim()
-                                _uiState.update {
-                                    it.copy(webSearchIssue = nativeSearchIssueMessage(e, "已切换到博查搜索兜底"))
-                                }
-                                searchBackend = ChatSearchBackend.FALLBACK
-                                completeWithBochaFallback(settings, history, current.aiContext, token)
-                            } else if (shouldFallbackToPlainChat(e)) {
-                                nativeSearchBlockedForBaseUrl = settings.baseUrl.trim()
-                                _uiState.update {
-                                    it.copy(webSearchIssue = nativeSearchIssueMessage(e, "本次已改用普通对话回答，未使用联网搜索"))
-                                }
-                                usedPlainFallback = true
-                                OpenAiClient.chatCompletion(
-                                    settings,
-                                    buildRequestMessages(
-                                        history = history,
-                                        context = current.aiContext,
-                                        nativeSearch = false
-                                    )
-                                )
-                            } else {
-                                throw e
-                            }
+                            // 原生搜索失败不只表现为 HTTP 4xx：服务商可能在 HTTP 200 的响应体里报错
+                            // （如方舟 ToolNotOpen），也可能是网络超时、401/429/5xx。
+                            // 任何原生失败都降级；降级后本进程内不再重试该原生搜索，直到保存设置。
+                            nativeSearchBlockedForBaseUrl = settings.baseUrl.trim()
+                            _uiState.update { it.copy(aiSearching = false) }
+                            answerWithFallbackSearch(e)
                         }
                     }
 
-                    useFallback -> {
-                        searchBackend = ChatSearchBackend.FALLBACK
-                        completeWithBochaFallback(settings, history, current.aiContext, token)
-                    }
+                    settings.webSearchEnabled -> answerWithFallbackSearch(null)
 
-                    else -> OpenAiClient.chatCompletion(
-                        settings,
-                        buildRequestMessages(
-                            history = history,
-                            context = current.aiContext,
-                            nativeSearch = false
-                        )
-                    )
+                    else -> plainChatCompletion(settings, history, current.aiContext)
                 }
                 if (token != aiRequestToken) return@launch
                 val parsedReply = CardActionProtocol.extract(
@@ -1008,43 +1070,110 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun canFallbackAfterNativeFailure(error: AiException, settings: AiSettings): Boolean {
-        if (!settings.webSearchEnabled || settings.bochaApiKey.isBlank()) return false
-        return shouldFallbackToPlainChat(error)
-    }
+    private data class WebSearchAnswer(
+        val completion: AiCompletion,
+        val backend: ChatSearchBackend,
+        val label: String
+    )
 
-    private fun shouldFallbackToPlainChat(error: AiException): Boolean {
-        val code = error.httpCode ?: return false
-        return code in NATIVE_SEARCH_FALLBACK_HTTP_CODES
-    }
-
-    private fun nativeSearchIssueMessage(error: AiException, action: String): String {
+    private fun webSearchIssueMessage(error: AiException, action: String): String {
         val raw = error.message?.replace(Regex("\\s+"), " ")?.take(200).orEmpty()
         val detail = if (raw.isBlank()) "服务商拒绝了联网搜索请求" else raw
-        return "联网搜索暂不可用：$detail。$action。可在「设置 → AI 接口」关闭联网搜索，或到服务商控制台确认联网搜索已开通；配置博查 API Key 会自动兜底。"
+        return "联网搜索暂不可用：$detail。$action。可在「设置 → AI 接口」关闭联网搜索、填写博查搜索 API Key（可选），或检查网络后重试。"
     }
 
-    private suspend fun completeWithBochaFallback(
+    private suspend fun plainChatCompletion(
+        settings: AiSettings,
+        history: List<ChatMessage>,
+        context: AiQuestionContext?
+    ): AiCompletion =
+        OpenAiClient.chatCompletion(
+            settings,
+            buildRequestMessages(history = history, context = context, nativeSearch = false)
+        )
+
+    /**
+     * 外部搜索兜底：配置了博查 Key 时先用博查，失败后再试免 Key 搜索引擎；
+     * 全部失败抛出合并后的错误，由调用方决定是否退回普通对话。
+     */
+    private suspend fun completeWithFallbackSearch(
         settings: AiSettings,
         history: List<ChatMessage>,
         context: AiQuestionContext?,
         token: Long
-    ): AiCompletion {
+    ): WebSearchAnswer {
         _uiState.update { it.copy(aiSearching = true) }
-        val results = try {
-            BochaSearchClient.search(
-                apiKey = settings.bochaApiKey,
-                query = buildWebSearchQuery(history, context),
-                count = FALLBACK_SEARCH_RESULT_COUNT
-            )
+        try {
+            val query = buildWebSearchQuery(history, context)
+            val failures = mutableListOf<String>()
+
+            if (settings.bochaApiKey.isNotBlank()) {
+                val bochaResults = try {
+                    BochaSearchClient.search(
+                        apiKey = settings.bochaApiKey,
+                        query = query,
+                        count = FALLBACK_SEARCH_RESULT_COUNT
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AiException) {
+                    failures += "博查：${searchErrorDetail(e)}"
+                    null
+                }
+                if (bochaResults != null) {
+                    if (bochaResults.isEmpty()) {
+                        failures += "博查：没有返回结果"
+                    } else {
+                        return WebSearchAnswer(
+                            completion = completeWithSearchResults(settings, history, context, bochaResults),
+                            backend = ChatSearchBackend.FALLBACK,
+                            label = "博查搜索兜底"
+                        )
+                    }
+                }
+            }
+
+            val keylessResults = try {
+                KeylessWebSearchClient.search(query, FALLBACK_SEARCH_RESULT_COUNT)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                failures += "免 Key 搜索：${searchErrorDetail(e)}"
+                null
+            }
+            if (keylessResults != null) {
+                if (keylessResults.isEmpty()) {
+                    failures += "免 Key 搜索：没有返回结果"
+                } else {
+                    return WebSearchAnswer(
+                        completion = completeWithSearchResults(settings, history, context, keylessResults),
+                        backend = ChatSearchBackend.KEYLESS,
+                        label = "免 Key 网页搜索兜底"
+                    )
+                }
+            }
+
+            throw AiException(failures.joinToString("；").ifBlank { "联网搜索失败" })
         } finally {
             if (token == aiRequestToken) {
                 _uiState.update { it.copy(aiSearching = false) }
             }
         }
-        if (results.isEmpty()) {
-            throw AiException("联网搜索没有找到可用结果。请换个问法，或在设置中关闭联网搜索后重试。")
-        }
+    }
+
+    private fun searchErrorDetail(error: AiException): String =
+        error.message
+            ?.replace(Regex("\\s+"), " ")
+            ?.take(160)
+            .orEmpty()
+            .ifBlank { "请求失败" }
+
+    private suspend fun completeWithSearchResults(
+        settings: AiSettings,
+        history: List<ChatMessage>,
+        context: AiQuestionContext?,
+        results: List<WebSearchResult>
+    ): AiCompletion {
         val messages = buildRequestMessages(
             history = history,
             context = context,
@@ -1191,6 +1320,5 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private const val FALLBACK_SEARCH_RESULT_COUNT = 5
         private const val FALLBACK_SUMMARY_MAX_CHARS = 1000
         private const val MAX_SEARCH_QUERY_CHARS = 400
-        private val NATIVE_SEARCH_FALLBACK_HTTP_CODES = setOf(400, 403, 404, 422)
     }
 }

@@ -88,6 +88,19 @@ class QuestionGraderTest {
     }
 
     @Test
+    fun objectiveQuestionsAutoGradeByAnswerCorrectness() {
+        val single = question(QuestionType.SINGLE, correct = listOf(0), options = listOf("甲", "乙"))
+        assertEquals(Grade.GOOD, QuestionGrader.autoGrade(single, true))
+        assertEquals(Grade.AGAIN, QuestionGrader.autoGrade(single, false))
+        assertEquals(Grade.AGAIN, QuestionGrader.autoGrade(single, null))
+        assertEquals(Grade.GOOD, QuestionGrader.autoGrade(question(QuestionType.FILL), true))
+        assertEquals(Grade.AGAIN, QuestionGrader.autoGrade(question(QuestionType.TRUE_FALSE), false))
+        val flashcard = question(QuestionType.FLASHCARD, answerText = "背面内容")
+        assertNull(QuestionGrader.autoGrade(flashcard, true))
+        assertNull(QuestionGrader.autoGrade(flashcard, false))
+    }
+
+    @Test
     fun formatsUserAnswers() {
         assertEquals("A、C", QuestionGrader.selectedLabels(setOf(2, 0)))
         assertEquals("未作答", QuestionGrader.userAnswerText(

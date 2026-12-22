@@ -67,6 +67,7 @@ import com.tika.app.ui.ReviewSession
 import com.tika.app.ui.components.TikaCard
 import com.tika.app.ui.components.TikaIcons
 import com.tika.app.ui.components.TypePill
+import com.tika.app.ui.components.EmphasisText
 import kotlinx.coroutines.delay
 
 @Composable
@@ -356,42 +357,75 @@ private fun QuestionStage(
                         )
                     }
                 } else {
-                    Text(
-                        text = "你掌握得怎么样？",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
                     val progress = state.progress[question.id]
                     val previewNow = System.currentTimeMillis()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GradeAction(
-                            grade = Grade.AGAIN,
-                            interval = Scheduler.previewLabel(progress, Grade.AGAIN, previewNow),
-                            modifier = Modifier.weight(1f),
-                            onClick = { gradeAction(Grade.AGAIN) }
+                    val autoGrade = QuestionGrader.autoGrade(question, answerCorrect)
+                    if (autoGrade != null) {
+                        // 客观题已经判过分，直接按对错记录：答对「会」，答错「重来」。
+                        val correct = autoGrade == Grade.GOOD
+                        Text(
+                            text = if (correct) {
+                                "答对了，已按「会」记录；下次复习：" +
+                                    Scheduler.previewLabel(progress, autoGrade, previewNow)
+                            } else {
+                                "答错了，已按「重来」记录，稍后本组末尾会再出一次。"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (correct) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
                         )
-                        GradeAction(
-                            grade = Grade.HARD,
-                            interval = Scheduler.previewLabel(progress, Grade.HARD, previewNow),
-                            modifier = Modifier.weight(1f),
-                            onClick = { gradeAction(Grade.HARD) }
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = { gradeAction(autoGrade) },
+                            enabled = !gradeLocked,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = "下一题",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "你掌握得怎么样？",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        GradeAction(
-                            grade = Grade.GOOD,
-                            interval = Scheduler.previewLabel(progress, Grade.GOOD, previewNow),
-                            modifier = Modifier.weight(1f),
-                            onClick = { gradeAction(Grade.GOOD) }
-                        )
-                        GradeAction(
-                            grade = Grade.EASY,
-                            interval = Scheduler.previewLabel(progress, Grade.EASY, previewNow),
-                            modifier = Modifier.weight(1f),
-                            onClick = { gradeAction(Grade.EASY) }
-                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GradeAction(
+                                grade = Grade.AGAIN,
+                                interval = Scheduler.previewLabel(progress, Grade.AGAIN, previewNow),
+                                modifier = Modifier.weight(1f),
+                                onClick = { gradeAction(Grade.AGAIN) }
+                            )
+                            GradeAction(
+                                grade = Grade.HARD,
+                                interval = Scheduler.previewLabel(progress, Grade.HARD, previewNow),
+                                modifier = Modifier.weight(1f),
+                                onClick = { gradeAction(Grade.HARD) }
+                            )
+                            GradeAction(
+                                grade = Grade.GOOD,
+                                interval = Scheduler.previewLabel(progress, Grade.GOOD, previewNow),
+                                modifier = Modifier.weight(1f),
+                                onClick = { gradeAction(Grade.GOOD) }
+                            )
+                            GradeAction(
+                                grade = Grade.EASY,
+                                interval = Scheduler.previewLabel(progress, Grade.EASY, previewNow),
+                                modifier = Modifier.weight(1f),
+                                onClick = { gradeAction(Grade.EASY) }
+                            )
+                        }
                     }
                 }
             }
@@ -562,9 +596,10 @@ private fun FeedbackBlock(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
                 )
-                Text(
+                EmphasisText(
                     text = question.answerText,
-                    style = MaterialTheme.typography.bodyLarge
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
             }
         }
@@ -578,7 +613,7 @@ private fun FeedbackBlock(
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(Modifier.height(6.dp))
-            Text(
+            EmphasisText(
                 text = question.explanation,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface
