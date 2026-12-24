@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import com.tika.app.engine.Grade
 import com.tika.app.engine.QuestionGrader
 import com.tika.app.engine.Scheduler
+import com.tika.app.engine.StudyScheduler
+import com.tika.app.model.settingsFor
 import com.tika.app.model.CardProgress
 import com.tika.app.model.Question
 import com.tika.app.model.QuestionType
@@ -142,6 +144,7 @@ private fun QuestionStage(
     onAskAiMemory: (Question, Set<Int>, String, Boolean?) -> Unit
 ) {
     val type = question.type
+    val deckSettings = state.deckSettings.settingsFor(question.deck)
     val options = question.displayOptions()
     val correctSet = remember(question.id) { question.correct.toSet() }
     var selected by remember { mutableStateOf(emptySet<Int>()) }
@@ -366,7 +369,7 @@ private fun QuestionStage(
                         Text(
                             text = if (correct) {
                                 "答对了，已按「会」记录；下次复习：" +
-                                    Scheduler.previewLabel(progress, autoGrade, previewNow)
+                                    StudyScheduler.previewLabel(progress, autoGrade, previewNow, deckSettings)
                             } else {
                                 "答错了，已按「重来」记录，稍后本组末尾会再出一次。"
                             },
@@ -403,25 +406,25 @@ private fun QuestionStage(
                         ) {
                             GradeAction(
                                 grade = Grade.AGAIN,
-                                interval = Scheduler.previewLabel(progress, Grade.AGAIN, previewNow),
+                                interval = StudyScheduler.previewLabel(progress, Grade.AGAIN, previewNow, deckSettings),
                                 modifier = Modifier.weight(1f),
                                 onClick = { gradeAction(Grade.AGAIN) }
                             )
                             GradeAction(
                                 grade = Grade.HARD,
-                                interval = Scheduler.previewLabel(progress, Grade.HARD, previewNow),
+                                interval = StudyScheduler.previewLabel(progress, Grade.HARD, previewNow, deckSettings),
                                 modifier = Modifier.weight(1f),
                                 onClick = { gradeAction(Grade.HARD) }
                             )
                             GradeAction(
                                 grade = Grade.GOOD,
-                                interval = Scheduler.previewLabel(progress, Grade.GOOD, previewNow),
+                                interval = StudyScheduler.previewLabel(progress, Grade.GOOD, previewNow, deckSettings),
                                 modifier = Modifier.weight(1f),
                                 onClick = { gradeAction(Grade.GOOD) }
                             )
                             GradeAction(
                                 grade = Grade.EASY,
-                                interval = Scheduler.previewLabel(progress, Grade.EASY, previewNow),
+                                interval = StudyScheduler.previewLabel(progress, Grade.EASY, previewNow, deckSettings),
                                 modifier = Modifier.weight(1f),
                                 onClick = { gradeAction(Grade.EASY) }
                             )

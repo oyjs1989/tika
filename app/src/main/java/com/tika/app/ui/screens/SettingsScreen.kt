@@ -1,5 +1,14 @@
 package com.tika.app.ui.screens
 
+import android.Manifest
+import android.app.AlarmManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,19 +58,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tika.app.ai.AiProvider
 import com.tika.app.ai.AiProviders
 import com.tika.app.ai.AiSearch
 import com.tika.app.model.AiSettings
+import com.tika.app.model.ReminderSettings
+import com.tika.app.model.formatReminderTime
+import com.tika.app.reminder.ReminderNotifier
 import com.tika.app.ui.AiTestState
 import com.tika.app.ui.AppUiState
 import com.tika.app.ui.components.ScreenHeader
 import com.tika.app.ui.components.SectionHeader
 import com.tika.app.ui.components.TikaCard
+import com.tika.app.ui.components.showReminderTimePicker
 
 @Composable
 fun SettingsScreen(
@@ -69,6 +88,8 @@ fun SettingsScreen(
     onLoadSample: () -> Unit,
     onClearAllData: () -> Unit,
     onSaveSettings: (AiSettings, Boolean) -> Unit,
+    onSaveReminder: (ReminderSettings) -> Unit,
+    onResyncReminders: () -> Unit,
     onClearAiTest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -113,6 +134,39 @@ fun SettingsScreen(
     var bochaKey by remember { mutableStateOf(state.settings.bochaApiKey) }
     var showClearConfirm by remember { mutableStateOf(false) }
     val searchCapability = AiSearch.capability(baseUrl.trim(), bochaKey)
+
+    val context = LocalContext.current
+    var notificationsAllowed by remember { mutableStateOf(notificationsEnabled(context)) }
+    var exactAlarmAllowed by remember { mutableStateOf(canScheduleExactAlarms(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationsAllowed = notificationsEnabled(context)
+        if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            openNotificationSettings(context)
+        }
+        onResyncReminders()
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsAllowed = notificationsEnabled(context)
+                exactAlarmAllowed = canScheduleExactAlarms(context)
+                onResyncReminders()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun requestNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openNotificationSettings(context)
+        }
+    }
 
     fun saveAiDraft(test: Boolean) {
         onSaveSettings(
@@ -370,6 +424,105 @@ fun SettingsScreen(
             }
         }
 
+        SectionHeader(title = "学习提醒")
+        TikaCard(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "开启学习提醒",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "到点发通知提醒复习；不打开 App 也会提醒，不需要常驻后台服务。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = state.reminder.enabled,
+                        onCheckedChange = { enabled ->
+                            onSaveReminder(state.reminder.copy(enabled = enabled))
+                            if (enabled && !notificationsAllowed) requestNotifications()
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "默认提醒时间",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "每个牌组可在「牌组详情 → 本牌组学习设置」里单独设置；未设置时跟随这里。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            showReminderTimePicker(context, state.reminder.minutesOfDay) { minutes ->
+                                onSaveReminder(
+                                    state.reminder.copy(
+                                        hour = minutes / 60,
+                                        minute = minutes % 60
+                                    )
+                                )
+                            }
+                        }
+                    ) {
+                        Text(formatReminderTime(state.reminder.minutesOfDay))
+                    }
+                }
+                Text(
+                    text = "只提醒当时有到期复习或新题的牌组；没有可学的卡片就不打扰。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!notificationsAllowed) {
+                    Text(
+                        text = "通知权限未开启，到点提醒不会显示。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    TextButton(onClick = { requestNotifications() }) {
+                        Text("开启通知权限")
+                    }
+                }
+                if (state.reminder.enabled && !exactAlarmAllowed) {
+                    Text(
+                        text = "未允许精确闹钟：系统可能晚几分钟才提醒。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(onClick = { openExactAlarmSettings(context) }) {
+                        Text("允许精确提醒")
+                    }
+                }
+                OutlinedButton(
+                    onClick = { ReminderNotifier.showTest(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(vertical = 11.dp)
+                ) {
+                    Text("发送测试通知")
+                }
+                Text(
+                    text = "部分手机（小米 / 华为等）还需允许自启动或关闭省电限制，提醒才稳定。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         SectionHeader(title = "本地数据")
         TikaCard(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -420,7 +573,7 @@ fun SettingsScreen(
                     Text("清空学习数据")
                 }
                 Text(
-                    text = "清空会删除本地题库、复习进度、每日统计、牌组学习设置和 AI 聊天记录，但保留 AI 接口配置。",
+                    text = "清空会删除本地题库、复习进度、复习日志、每日统计、牌组学习设置和 AI 聊天记录，但保留 AI 接口配置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -478,7 +631,7 @@ fun SettingsScreen(
             title = { Text("清空所有学习数据？", style = MaterialTheme.typography.headlineSmall) },
             text = {
                 Text(
-                    text = "本地题库、复习进度、每日统计、牌组学习设置和 AI 聊天记录都会被删除，AI 接口配置会保留。此操作无法恢复。",
+                    text = "本地题库、复习进度、复习日志、每日统计、牌组学习设置和 AI 聊天记录都会被删除，AI 接口配置会保留。此操作无法恢复。",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -648,6 +801,7 @@ private fun AiTestStatus(test: AiTestState) {
         }
 
         test.success == false -> {
+
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -672,4 +826,28 @@ private fun AiTestStatus(test: AiTestState) {
             }
         }
     }
+}
+
+private fun notificationsEnabled(context: Context): Boolean =
+    NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+private fun canScheduleExactAlarms(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    val manager = context.getSystemService(AlarmManager::class.java) ?: return true
+    return manager.canScheduleExactAlarms()
+}
+
+private fun openNotificationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    runCatching { context.startActivity(intent) }
+}
+
+private fun openExactAlarmSettings(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val intent = Intent(
+        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+        Uri.parse("package:${context.packageName}")
+    )
+    runCatching { context.startActivity(intent) }
 }

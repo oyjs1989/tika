@@ -10,6 +10,7 @@ import com.tika.app.model.DailyStat
 import com.tika.app.model.DeckStudySettings
 import com.tika.app.model.GENERAL_CHAT_SESSION
 import com.tika.app.model.Question
+import com.tika.app.model.ReminderSettings
 
 enum class Tab {
     TODAY, DECKS, AI, SETTINGS
@@ -37,6 +38,8 @@ data class ReviewSession(
     val objectiveAnswered: Int = 0,
     val objectiveCorrect: Int = 0,
     val startedAt: Long = 0L,
+    /** 当前这张卡开始显示的时间；用于统计作答耗时，暂停/继续时重置。 */
+    val currentShownAt: Long = 0L,
     val returnTab: Tab = Tab.TODAY,
     val returnDeck: String? = null
 ) {
@@ -157,6 +160,7 @@ data class AppUiState(
     val memoryNotes: Map<String, String> = emptyMap(),
     val deckSettings: Map<String, DeckStudySettings> = emptyMap(),
     val settings: AiSettings = AiSettings(),
+    val reminder: ReminderSettings = ReminderSettings(),
     val chat: List<ChatMessage> = emptyList(),
     val chatSessions: Map<String, List<ChatMessage>> = emptyMap(),
     val chatSessionKey: String = GENERAL_CHAT_SESSION,

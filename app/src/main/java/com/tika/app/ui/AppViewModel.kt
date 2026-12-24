@@ -21,6 +21,7 @@ import com.tika.app.engine.Grade
 import com.tika.app.engine.QuestionGrader
 import com.tika.app.engine.Scheduler
 import com.tika.app.engine.StudyPlanner
+import com.tika.app.engine.StudyScheduler
 import com.tika.app.model.AiSettings
 import com.tika.app.model.BankState
 import com.tika.app.model.CardActionType
@@ -35,7 +36,12 @@ import com.tika.app.model.GENERAL_CHAT_SESSION
 import com.tika.app.model.Question
 import com.tika.app.model.questionChatSessionKey
 import com.tika.app.model.QuestionType
+import com.tika.app.model.ReminderSettings
+import com.tika.app.model.ReviewLog
 import com.tika.app.model.buildQuestionId
+import com.tika.app.model.formatReminderTime
+import com.tika.app.model.settingsFor
+import com.tika.app.reminder.ReminderScheduler
 import com.tika.app.model.normalizeTags
 import com.tika.app.parser.QuestionParser
 import com.tika.app.parser.TextDecoding
@@ -62,6 +68,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
     private val persistMutex = Mutex()
+    private val reminderSyncMutex = Mutex()
+    private var reminderSyncToken = 0L
     private var bankRevision = 0L
     private var chatRevision = 0L
 
@@ -73,7 +81,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var nativeSearchBlockedForBaseUrl: String? = null
 
     init {
-        _uiState.update { derive(it.copy(settings = repo.loadSettings())) }
+        _uiState.update {
+            derive(
+                it.copy(
+                    settings = repo.loadSettings(),
+                    reminder = repo.loadReminderSettings()
+                )
+            )
+        }
         viewModelScope.launch {
             val bankResult = withContext(Dispatchers.IO) { runCatching { repo.loadState() } }
             val chatResult = withContext(Dispatchers.IO) { runCatching { repo.loadChatSessions() } }
@@ -132,6 +147,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     message = warnings.takeIf { list -> list.isNotEmpty() }?.joinToString("；")
                 )
             }
+            syncReminders()
             startTicker()
         }
     }
@@ -326,6 +342,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             groups = groups,
             tag = tag,
             startedAt = now,
+            currentShownAt = now,
             returnTab = returnTab,
             returnDeck = returnDeck
         )
@@ -357,10 +374,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun resumeReview(deck: String? = null) {
         val key = reviewScopeKey(deck)
+        val now = System.currentTimeMillis()
         _uiState.update { state ->
             val target = state.reviewSessions[key]?.takeIf { !it.finished }
                 ?: return@update state
-            state.copy(activeReviewKey = key, showReview = true)
+            state.copy(
+                reviewSessions = state.reviewSessions + (key to target.copy(currentShownAt = now)),
+                activeReviewKey = key,
+                showReview = true
+            )
         }
     }
 
@@ -414,12 +436,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             grade
         }
         val previous = state.progress[questionId] ?: CardProgress(questionId)
-        val updated = Scheduler.schedule(previous, effectiveGrade, now)
+        val deckSettings = state.deckSettings.settingsFor(question.deck)
+        val updated = StudyScheduler.schedule(previous, effectiveGrade, now, deckSettings)
         val correctForStats = if (objective) {
             answerCorrect == true
         } else {
             grade == Grade.GOOD || grade == Grade.EASY
         }
+        val responseMillis = if (session.currentShownAt > 0L) {
+            (now - session.currentShownAt).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val reviewLog = ReviewLog(
+            questionId = questionId,
+            deck = question.deck,
+            reviewedAt = now,
+            rating = effectiveGrade.ordinal + 1,
+            correct = correctForStats,
+            responseMillis = responseMillis,
+            previousIntervalDays = previous.intervalDays,
+            nextIntervalDays = updated.intervalDays,
+            previousDueAt = previous.dueAt,
+            nextDueAt = updated.dueAt,
+            algorithm = StudyScheduler.algorithmName(deckSettings)
+        )
 
         val dateKey = StudyPlanner.todayKey(now, zone)
         val stat = state.dailyStats[dateKey] ?: DailyStat()
@@ -437,7 +478,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val updatedSession = advanced.copy(
             graded = session.graded + 1,
             objectiveAnswered = session.objectiveAnswered + if (objective) 1 else 0,
-            objectiveCorrect = session.objectiveCorrect + if (objective && correctForStats) 1 else 0
+            objectiveCorrect = session.objectiveCorrect + if (objective && correctForStats) 1 else 0,
+            currentShownAt = now
         )
 
         _uiState.update {
@@ -456,6 +498,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistBank()
+        persistReviewLog(reviewLog)
+    }
+
+    private fun persistReviewLog(log: ReviewLog) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repo.appendReviewLog(log) }
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -558,6 +607,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (added > 0 || updated > 0) persistBank()
+        syncReminders()
     }
 
     fun deleteDeck(name: String) {
@@ -600,6 +650,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         persistBank()
         persistChat()
+        syncReminders()
     }
 
     fun resetDeckProgress(name: String) {
@@ -647,15 +698,83 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun updateDeckSettings(deck: String, settings: DeckStudySettings) {
         if (deck.isBlank()) return
         val normalized = settings.normalized()
-        _uiState.update {
+        val previous = _uiState.value.deckSettings.settingsFor(deck)
+        val algorithmChanged = previous.useFsrs != normalized.useFsrs
+        _uiState.update { state ->
+            val progress = if (algorithmChanged) {
+                val ids = state.questions.filter { it.deck == deck }.map { it.id }.toSet()
+                state.progress.mapValues { (id, item) ->
+                    if (id in ids && item.fsrsState != 0) {
+                        item.copy(
+                            fsrsState = 0,
+                            fsrsStep = 0,
+                            stability = 0.0,
+                            difficulty = 0.0
+                        )
+                    } else {
+                        item
+                    }
+                }
+            } else {
+                state.progress
+            }
             derive(
-                it.copy(
-                    deckSettings = it.deckSettings + (deck to normalized),
-                    message = "已保存「$deck」的学习设置"
+                state.copy(
+                    progress = progress,
+                    deckSettings = state.deckSettings + (deck to normalized),
+                    message = when {
+                        !algorithmChanged -> "已保存「$deck」的学习设置"
+                        normalized.useFsrs -> "已切换「$deck」为 FSRS 调度，下次复习生效"
+                        else -> "已切换「$deck」为 SM-2 调度"
+                    }
                 )
             )
         }
         persistBank()
+        syncReminders()
+    }
+
+    /** 保存全局提醒开关/时间。 */
+    fun saveReminderSettings(settings: ReminderSettings) {
+        val normalized = settings.normalized()
+        _uiState.update {
+            it.copy(
+                reminder = normalized,
+                message = if (normalized.enabled) {
+                    "学习提醒已开启：每天 ${formatReminderTime(normalized.minutesOfDay)}"
+                } else {
+                    "学习提醒已关闭"
+                }
+            )
+        }
+        repo.saveReminderSettings(normalized)
+        syncReminders()
+    }
+
+    /** 通知权限或精确闹钟权限变化后，由界面触发重新安排。 */
+    fun resyncReminders() {
+        syncReminders()
+    }
+
+    /** 用内存里的最新状态重新安排学习提醒，避免等异步写盘后再读旧文件。 */
+    private fun syncReminders() {
+        val snapshot = _uiState.value
+        val bank = BankState(
+            questions = snapshot.questions,
+            progress = snapshot.progress,
+            dailyStats = snapshot.dailyStats,
+            memoryNotes = snapshot.memoryNotes,
+            deckSettings = snapshot.deckSettings
+        )
+        val app = getApplication<Application>()
+        val token = ++reminderSyncToken
+        viewModelScope.launch(Dispatchers.IO) {
+            reminderSyncMutex.withLock {
+                // 连续改时间时，只让最后一次同步生效，避免旧任务覆盖新闹钟。
+                if (token != reminderSyncToken) return@withLock
+                runCatching { ReminderScheduler.sync(app, bank, snapshot.reminder) }
+            }
+        }
     }
 
     fun clearAllData() {
@@ -693,6 +812,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         persistBank()
         persistChat()
+        repo.clearReviewLogs()
+        syncReminders()
     }
 
     // ---------------------------------------------------------------------

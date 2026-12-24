@@ -10,7 +10,9 @@ import com.tika.app.model.DEFAULT_GROUP_SIZE
 import com.tika.app.model.DailyStat
 import com.tika.app.model.DeckStudySettings
 import com.tika.app.model.Question
+import com.tika.app.model.ReminderSettings
 import com.tika.app.model.QuestionType
+import com.tika.app.model.ReviewLog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -34,6 +36,7 @@ class AppRepository(context: Context) {
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val stateFile = File(appContext.filesDir, STATE_FILE_NAME)
     private val chatFile = File(appContext.filesDir, CHAT_FILE_NAME)
+    private val reviewLogFile = File(appContext.filesDir, REVIEW_LOG_FILE_NAME)
     private val writeLock = Any()
 
     fun loadSettings(): AiSettings = AiSettings(
@@ -53,6 +56,21 @@ class AppRepository(context: Context) {
             .putInt(KEY_DAILY_NEW_LIMIT, settings.dailyNewLimit.coerceIn(0, 500))
             .putBoolean(KEY_WEB_SEARCH_ENABLED, settings.webSearchEnabled)
             .putString(KEY_BOCHA_API_KEY, settings.bochaApiKey)
+            .apply()
+    }
+
+    fun loadReminderSettings(): ReminderSettings = ReminderSettings(
+        enabled = prefs.getBoolean(KEY_REMINDER_ENABLED, false),
+        hour = prefs.getInt(KEY_REMINDER_HOUR, 20),
+        minute = prefs.getInt(KEY_REMINDER_MINUTE, 0)
+    ).normalized()
+
+    fun saveReminderSettings(settings: ReminderSettings) {
+        val normalized = settings.normalized()
+        prefs.edit()
+            .putBoolean(KEY_REMINDER_ENABLED, normalized.enabled)
+            .putInt(KEY_REMINDER_HOUR, normalized.hour)
+            .putInt(KEY_REMINDER_MINUTE, normalized.minute)
             .apply()
     }
 
@@ -111,6 +129,29 @@ class AppRepository(context: Context) {
         }
     }
 
+    /** 追加一条复习日志；文件过大时只保留最近 5 万条，避免无限增长。 */
+    fun appendReviewLog(log: ReviewLog) {
+        synchronized(writeLock) {
+            reviewLogFile.parentFile?.mkdirs()
+            reviewLogFile.appendText(ReviewLogCodec.encode(log) + "\n", Charsets.UTF_8)
+            if (reviewLogFile.length() > MAX_REVIEW_LOG_BYTES) {
+                val recent = reviewLogFile.readLines(Charsets.UTF_8).takeLast(MAX_REVIEW_LOG_LINES)
+                writeAtomic(reviewLogFile, recent.joinToString("\n") + "\n")
+            }
+        }
+    }
+
+    fun loadReviewLogs(): List<ReviewLog> {
+        if (!reviewLogFile.exists()) return emptyList()
+        return runCatching {
+            reviewLogFile.readLines(Charsets.UTF_8).mapNotNull(ReviewLogCodec::decode)
+        }.getOrDefault(emptyList())
+    }
+
+    fun clearReviewLogs() {
+        synchronized(writeLock) { deleteWithBackup(reviewLogFile) }
+    }
+
     private fun parseState(text: String): BankState {
         val root = JSONObject(text)
         val questions = mutableListOf<Question>()
@@ -135,7 +176,11 @@ class AppRepository(context: Context) {
                     reps = item.optInt("reps", 0),
                     lapses = item.optInt("lapses", 0),
                     firstReviewedAt = item.optLong("firstReviewedAt", 0L),
-                    lastReviewedAt = item.optLong("lastReviewedAt", 0L)
+                    lastReviewedAt = item.optLong("lastReviewedAt", 0L),
+                    fsrsState = item.optInt("fsrsState", 0),
+                    fsrsStep = item.optInt("fsrsStep", 0),
+                    stability = item.optDouble("stability", 0.0),
+                    difficulty = item.optDouble("difficulty", 0.0)
                 )
             }
         }
@@ -170,7 +215,10 @@ class AppRepository(context: Context) {
                 val item = objectValue.optJSONObject(deck) ?: continue
                 deckSettings[deck] = DeckStudySettings(
                     groupSize = item.optInt("groupSize", DEFAULT_GROUP_SIZE),
-                    dailyNewLimit = item.optInt("dailyNewLimit", DEFAULT_DAILY_NEW_LIMIT)
+                    dailyNewLimit = item.optInt("dailyNewLimit", DEFAULT_DAILY_NEW_LIMIT),
+                    reminderMinutes = item.optInt("reminderMinutes", -1),
+                    useFsrs = item.optBoolean("useFsrs", false),
+                    desiredRetentionPercent = item.optInt("desiredRetentionPercent", 90)
                 ).normalized()
             }
         }
@@ -237,6 +285,10 @@ class AppRepository(context: Context) {
                 put("lapses", item.lapses)
                 put("firstReviewedAt", item.firstReviewedAt)
                 put("lastReviewedAt", item.lastReviewedAt)
+                put("fsrsState", item.fsrsState)
+                put("fsrsStep", item.fsrsStep)
+                put("stability", item.stability)
+                put("difficulty", item.difficulty)
             })
         }
 
@@ -259,6 +311,9 @@ class AppRepository(context: Context) {
             deckSettings.put(deck, JSONObject().apply {
                 put("groupSize", normalized.groupSize)
                 put("dailyNewLimit", normalized.dailyNewLimit)
+                put("reminderMinutes", normalized.reminderMinutes)
+                put("useFsrs", normalized.useFsrs)
+                put("desiredRetentionPercent", normalized.desiredRetentionPercent)
             })
         }
 
@@ -315,12 +370,18 @@ class AppRepository(context: Context) {
         private const val PREFS_NAME = "tika_settings"
         private const val STATE_FILE_NAME = "bank_state.json"
         private const val CHAT_FILE_NAME = "chat_history.json"
+        private const val REVIEW_LOG_FILE_NAME = "review_log.jsonl"
+        private const val MAX_REVIEW_LOG_BYTES = 8L * 1024L * 1024L
+        private const val MAX_REVIEW_LOG_LINES = 50_000
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_API_KEY = "api_key"
         private const val KEY_MODEL = "model"
         private const val KEY_DAILY_NEW_LIMIT = "daily_new_limit"
         private const val KEY_WEB_SEARCH_ENABLED = "web_search_enabled"
         private const val KEY_BOCHA_API_KEY = "bocha_api_key"
+        private const val KEY_REMINDER_ENABLED = "reminder_enabled"
+        private const val KEY_REMINDER_HOUR = "reminder_hour"
+        private const val KEY_REMINDER_MINUTE = "reminder_minute"
         private const val DEFAULT_NEW_LIMIT = 20
     }
 }

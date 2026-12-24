@@ -219,6 +219,8 @@ fun AppRoot(
                                     onLoadSample = viewModel::importSample,
                                     onClearAllData = viewModel::clearAllData,
                                     onSaveSettings = { settings, test -> viewModel.saveSettings(settings, test) },
+                                    onSaveReminder = viewModel::saveReminderSettings,
+                                    onResyncReminders = viewModel::resyncReminders,
                                     onClearAiTest = viewModel::clearAiTest,
                                     modifier = Modifier.fillMaxSize()
                                 )

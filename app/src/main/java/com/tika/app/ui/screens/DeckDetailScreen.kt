@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,7 +59,9 @@ import com.tika.app.model.CardProgress
 import com.tika.app.model.DeckStudySettings
 import com.tika.app.model.MAX_DAILY_NEW_LIMIT
 import com.tika.app.model.MAX_GROUP_SIZE
+import com.tika.app.model.NO_DECK_REMINDER
 import com.tika.app.model.Question
+import com.tika.app.model.formatReminderTime
 import com.tika.app.model.parseTagInput
 import com.tika.app.model.settingsFor
 import com.tika.app.ui.AppUiState
@@ -67,6 +70,7 @@ import com.tika.app.ui.components.Pill
 import com.tika.app.ui.components.ResumeReviewBanner
 import com.tika.app.ui.components.TikaCard
 import com.tika.app.ui.components.TypePill
+import com.tika.app.ui.components.showReminderTimePicker
 import com.tika.app.ui.theme.DeckPalette
 import java.time.ZoneId
 
@@ -102,6 +106,10 @@ fun DeckDetailScreen(
     var showResetDialog by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
     var showLimitDialog by remember { mutableStateOf(false) }
+    var showReminderDialog by remember { mutableStateOf(false) }
+    var showAlgorithmDialog by remember { mutableStateOf(false) }
+    var showRetentionDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     Column(
         modifier = modifier
@@ -356,6 +364,37 @@ fun DeckDetailScreen(
                             value = "${deckSettings.dailyNewLimit} 张",
                             onEdit = { showLimitDialog = true }
                         )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DeckSettingRow(
+                            label = "调度算法",
+                            description = if (deckSettings.useFsrs) {
+                                "FSRS：按目标记忆率计算；实验功能，建议先用一个牌组试用"
+                            } else {
+                                "SM-2：按 ease 因子增长间隔（当前默认）"
+                            },
+                            value = if (deckSettings.useFsrs) "FSRS" else "SM-2",
+                            onEdit = { showAlgorithmDialog = true }
+                        )
+                        if (deckSettings.useFsrs) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            DeckSettingRow(
+                                label = "目标记忆率",
+                                description = "FSRS 用；越高记得越稳，但每天复习量也越大",
+                                value = "${deckSettings.desiredRetentionPercent}%",
+                                onEdit = { showRetentionDialog = true }
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DeckSettingRow(
+                            label = "学习提醒",
+                            description = "只提醒本牌组；默认跟随全局时间，可在设置里统一开关",
+                            value = if (deckSettings.hasOwnReminder()) {
+                                formatReminderTime(deckSettings.reminderMinutes)
+                            } else {
+                                "跟随全局"
+                            },
+                            onEdit = { showReminderDialog = true }
+                        )
                     }
                 }
             }
@@ -479,6 +518,125 @@ fun DeckDetailScreen(
         )
     }
 
+    if (showAlgorithmDialog) {
+        AlertDialog(
+            onDismissRequest = { showAlgorithmDialog = false },
+            title = { Text("调度算法", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Text(
+                    text = "SM-2：沿用现在的 ease 间隔。\nFSRS：按每张卡的难度、稳定性和目标记忆率计算下次间隔。\n\n" +
+                        "切换后从下次复习开始生效；已有间隔不会立刻重排，也不会丢失题目和复习记录。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAlgorithmDialog = false
+                        onUpdateDeckSettings(deckName, deckSettings.copy(useFsrs = true))
+                    }
+                ) {
+                    Text("使用 FSRS")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showAlgorithmDialog = false
+                            onUpdateDeckSettings(deckName, deckSettings.copy(useFsrs = false))
+                        }
+                    ) {
+                        Text("使用 SM-2")
+                    }
+                    TextButton(onClick = { showAlgorithmDialog = false }) { Text("取消") }
+                }
+            }
+        )
+    }
+
+    if (showRetentionDialog) {
+        NumberSettingDialog(
+            title = "目标记忆率",
+            description = "FSRS 希望你在卡片到期时还能想起的概率。默认 90%；越高复习越频繁，建议不超过 97%。",
+            initialValue = deckSettings.desiredRetentionPercent,
+            range = 70..97,
+            fieldLabel = "百分比（70–97）",
+            onDismiss = { showRetentionDialog = false },
+            onConfirm = { value ->
+                showRetentionDialog = false
+                onUpdateDeckSettings(
+                    deckName,
+                    deckSettings.copy(desiredRetentionPercent = value)
+                )
+            }
+        )
+    }
+
+    if (showReminderDialog) {
+        AlertDialog(
+            onDismissRequest = { showReminderDialog = false },
+            title = { Text("「$deckName」提醒时间", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (deckSettings.hasOwnReminder()) {
+                            "当前单独设为 ${formatReminderTime(deckSettings.reminderMinutes)}；全局时间是 ${formatReminderTime(state.reminder.minutesOfDay)}。"
+                        } else {
+                            "当前跟随全局时间 ${formatReminderTime(state.reminder.minutesOfDay)}。"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!state.reminder.enabled) {
+                        Text(
+                            text = "全局提醒当前已关闭；在「设置 → 学习提醒」里开启后才会提醒。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showReminderDialog = false
+                        showReminderTimePicker(
+                            context,
+                            deckSettings.effectiveReminderMinutes(state.reminder)
+                        ) { minutes ->
+                            onUpdateDeckSettings(
+                                deckName,
+                                deckSettings.copy(reminderMinutes = minutes)
+                            )
+                        }
+                    }
+                ) {
+                    Text("选择时间")
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (deckSettings.hasOwnReminder()) {
+                        TextButton(
+                            onClick = {
+                                showReminderDialog = false
+                                onUpdateDeckSettings(
+                                    deckName,
+                                    deckSettings.copy(reminderMinutes = NO_DECK_REMINDER)
+                                )
+                            }
+                        ) {
+                            Text("跟随全局")
+                        }
+                    }
+                    TextButton(onClick = { showReminderDialog = false }) { Text("取消") }
+                }
+            }
+        )
+    }
+
     editingTagsQuestion?.let { question ->
         TagEditDialog(
             title = question.stem,
@@ -578,6 +736,7 @@ private fun NumberSettingDialog(
     description: String,
     initialValue: Int,
     range: IntRange,
+    fieldLabel: String = "数量",
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit
 ) {
@@ -602,7 +761,7 @@ private fun NumberSettingDialog(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     isError = error,
-                    label = { Text("数量") },
+                    label = { Text(fieldLabel) },
                     supportingText = {
                         if (error) {
                             Text(
