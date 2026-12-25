@@ -71,6 +71,7 @@ import com.tika.app.ui.components.ResumeReviewBanner
 import com.tika.app.ui.components.TikaCard
 import com.tika.app.ui.components.TypePill
 import com.tika.app.ui.components.showReminderTimePicker
+import com.tika.app.ui.theme.DeckInitialText
 import com.tika.app.ui.theme.DeckPalette
 import java.time.ZoneId
 
@@ -210,7 +211,7 @@ fun DeckDetailScreen(
                             Text(
                                 text = deck.name.trim().firstOrNull()?.uppercase() ?: "题",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Color(0xFFFBF3E3),
+                                color = DeckInitialText,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -258,7 +259,7 @@ fun DeckDetailScreen(
                         enabled = startEnabled,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(vertical = 13.dp)
+                        contentPadding = PaddingValues(vertical = 12.dp)
                     ) {
                         Text(startLabel, style = MaterialTheme.typography.titleMedium)
                     }

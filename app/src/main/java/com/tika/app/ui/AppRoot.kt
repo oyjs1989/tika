@@ -141,6 +141,7 @@ fun AppRoot(
                     onAskAiMemory = { question, selected, input, correct ->
                         viewModel.askAiAboutMemory(question, selected, input, correct)
                     },
+                    onUndoLastGrade = viewModel::undoLastGrade,
                     onExit = viewModel::exitReview,
                     onRestart = viewModel::restartReview
                 )

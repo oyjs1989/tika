@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.tika.app.engine.DeckSummary
 import com.tika.app.model.QuestionType
 import com.tika.app.ui.ReviewSession
+import com.tika.app.ui.theme.DeckInitialText
 import com.tika.app.ui.theme.DeckPalette
 
 @Composable
@@ -226,14 +227,14 @@ fun DeckCard(
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(15.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(accent),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = initial,
                     style = MaterialTheme.typography.titleLarge,
-                    color = Color(0xFFFBF3E3),
+                    color = DeckInitialText,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -258,12 +259,12 @@ fun DeckCard(
                             Text(
                                 text = deck.due.toString(),
                                 style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
                 }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = "${deck.total} 题 · 新题 ${deck.new} · 已掌握 ${deck.mastered}",
                     style = MaterialTheme.typography.bodySmall,
@@ -274,8 +275,8 @@ fun DeckCard(
                     progress = { masteredFraction },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp)),
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
@@ -314,12 +315,15 @@ fun EmptyBankState(
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onBackground
         )
-        Text(
-            text = "从手机里选一个 JSON 或 CSV 文件导入。\n题目、答案和解析都只保存在本机。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-        )
+        // 三步指引：首次打开就能看懂微信导入路径，不留“然后呢？”的空白（首因效应）。
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ImportStep(1, "在微信里收到题库文件（JSON / CSV）")
+            ImportStep(2, "点开文件，选「用其他应用打开」→「题卡」")
+            ImportStep(3, "回到题卡确认导入，数据只保存在本机")
+        }
         Spacer(Modifier.height(4.dp))
         Button(
             onClick = onImport,
@@ -334,6 +338,34 @@ fun EmptyBankState(
         Text(
             text = "支持单选、多选、判断、填空和记忆卡",
             style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun ImportStep(
+    number: Int,
+    text: String
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = number.toString(),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }

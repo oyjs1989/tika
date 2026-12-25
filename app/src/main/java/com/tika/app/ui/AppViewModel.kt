@@ -77,6 +77,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var aiTestJob: Job? = null
     private var aiRequestToken = 0L
     private var aiTestToken = 0L
+
+    /** 最近一次评分的完整快照，供「撤销上次评分」恢复；新会话/退出/清数据时作废。 */
+    private data class GradeUndoSnapshot(
+        val activeKey: String,
+        val questionId: String,
+        val reviewSessions: Map<String, ReviewSession>,
+        val progress: Map<String, CardProgress>,
+        val dailyStats: Map<String, DailyStat>,
+        val reviewedAt: Long
+    )
+
+    private var lastGradeUndo: GradeUndoSnapshot? = null
     /** 本次进程内某个 Base URL 的原生联网搜索已被服务商拒绝时，后续不再反复触发同样的 403。 */
     private var nativeSearchBlockedForBaseUrl: String? = null
 
@@ -346,6 +358,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             returnTab = returnTab,
             returnDeck = returnDeck
         )
+        lastGradeUndo = null
         _uiState.update {
             derive(
                 it.copy(
@@ -395,6 +408,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             if (state.reviewSessions[key] == null) return@update state
             val activeRemoved = state.activeReviewKey == key
+            if (activeRemoved) lastGradeUndo = null
             state.copy(
                 reviewSessions = state.reviewSessions - key,
                 activeReviewKey = if (activeRemoved) null else state.activeReviewKey,
@@ -404,6 +418,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exitReview() {
+        lastGradeUndo = null
         _uiState.update { state ->
             val session = state.session
             val key = state.activeReviewKey
@@ -482,6 +497,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             currentShownAt = now
         )
 
+        // 快照在写入前取：恢复时连其它范围队列里被移除的同卡也一并还原。
+        lastGradeUndo = GradeUndoSnapshot(
+            activeKey = activeKey,
+            questionId = questionId,
+            reviewSessions = state.reviewSessions,
+            progress = state.progress,
+            dailyStats = state.dailyStats,
+            reviewedAt = now
+        )
+
         _uiState.update {
             // 同一张卡可能也在其它范围的暂停队列里；那道题已经评过分，就把它从其它队列移除。
             val otherSessions = it.reviewSessions
@@ -493,12 +518,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     progress = it.progress + (questionId to updated),
                     dailyStats = stats,
                     reviewSessions = otherSessions + (activeKey to updatedSession),
-                    activeReviewKey = activeKey
+                    activeReviewKey = activeKey,
+                    canUndoGrade = true
                 )
             )
         }
         persistBank()
         persistReviewLog(reviewLog)
+    }
+
+    /** 撤销最近一次评分：恢复队列、进度与当日统计，并回滚对应复习日志。 */
+    fun undoLastGrade() {
+        val snapshot = lastGradeUndo ?: return
+        lastGradeUndo = null
+        _uiState.update { state ->
+            if (state.activeReviewKey != snapshot.activeKey) return@update state
+            derive(
+                state.copy(
+                    reviewSessions = snapshot.reviewSessions,
+                    progress = snapshot.progress,
+                    dailyStats = snapshot.dailyStats,
+                    canUndoGrade = false
+                )
+            )
+        }
+        persistBank()
+        repo.removeLastReviewLog(snapshot.questionId, snapshot.reviewedAt)
     }
 
     private fun persistReviewLog(log: ReviewLog) {
@@ -648,6 +693,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
+        lastGradeUndo = null
         persistBank()
         persistChat()
         syncReminders()
@@ -673,6 +719,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
+        lastGradeUndo = null
         persistBank()
     }
 
@@ -784,6 +831,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         aiTestJob?.cancel()
         aiJob = null
         aiTestJob = null
+        lastGradeUndo = null
         _uiState.update {
             derive(
                 it.copy(

@@ -179,6 +179,8 @@ data class AppUiState(
     /** 当前正在展示（或暂停）的复习范围键；为 null 表示当前没有活动复习。 */
     val activeReviewKey: String? = null,
     val showReview: Boolean = false,
+    /** 最近一次评分可撤销（复习底栏的撤销入口）；新会话/退出/清数据时作废。 */
+    val canUndoGrade: Boolean = false,
     val importing: Boolean = false,
     val importSummary: ImportSummary? = null,
     val message: String? = null

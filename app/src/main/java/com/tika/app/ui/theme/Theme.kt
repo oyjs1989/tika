@@ -28,6 +28,9 @@ val DeckPalette = listOf(
     Color(0xFF2E6E78)
 )
 
+/** 牌组首字头像上的暖白字色，与 DeckPalette 搭配；单一定义点，避免色值散落。 */
+val DeckInitialText = Color(0xFFFBF3E3)
+
 private val LightColors = lightColorScheme(
     primary = Color(0xFF1E5B45),
     onPrimary = Color(0xFFF7F5EF),

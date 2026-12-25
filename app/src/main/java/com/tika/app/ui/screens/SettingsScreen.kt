@@ -511,7 +511,7 @@ fun SettingsScreen(
                     onClick = { ReminderNotifier.showTest(context) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(vertical = 11.dp)
+                    contentPadding = PaddingValues(vertical = 12.dp)
                 ) {
                     Text("发送测试通知")
                 }
@@ -545,7 +545,7 @@ fun SettingsScreen(
                         enabled = !state.importing,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
                     ) {
                         Text(if (state.importing) "导入中…" else "导入文件")
                     }
@@ -554,7 +554,7 @@ fun SettingsScreen(
                         enabled = !state.importing,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
                     ) {
                         Text("载入示例")
                     }
@@ -564,7 +564,7 @@ fun SettingsScreen(
                     enabled = hasData,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(vertical = 11.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
                     ),
@@ -587,7 +587,7 @@ fun SettingsScreen(
                     Box(
                         modifier = Modifier
                             .size(42.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {

@@ -141,6 +141,21 @@ class AppRepository(context: Context) {
         }
     }
 
+    /** 删除最近一条匹配的复习日志（评分撤销时回滚）。 */
+    fun removeLastReviewLog(questionId: String, reviewedAt: Long) {
+        synchronized(writeLock) {
+            if (!reviewLogFile.exists()) return
+            val lines = reviewLogFile.readLines(Charsets.UTF_8)
+            val index = lines.indexOfLast { line ->
+                val log = ReviewLogCodec.decode(line) ?: return@indexOfLast false
+                log.questionId == questionId && log.reviewedAt == reviewedAt
+            }
+            if (index < 0) return
+            val remaining = lines.toMutableList().apply { removeAt(index) }
+            writeAtomic(reviewLogFile, remaining.joinToString("\n") + if (remaining.isEmpty()) "" else "\n")
+        }
+    }
+
     fun loadReviewLogs(): List<ReviewLog> {
         if (!reviewLogFile.exists()) return emptyList()
         return runCatching {

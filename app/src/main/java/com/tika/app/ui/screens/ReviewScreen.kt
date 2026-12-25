@@ -1,5 +1,20 @@
 package com.tika.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.MutableTransitionState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +37,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -50,7 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +83,7 @@ import com.tika.app.model.optionLetter
 import com.tika.app.ui.AppUiState
 import com.tika.app.ui.ReviewSession
 import com.tika.app.ui.components.TikaCard
+import com.tika.app.ui.components.TikaHaptics
 import com.tika.app.ui.components.TikaIcons
 import com.tika.app.ui.components.TypePill
 import com.tika.app.ui.components.EmphasisText
@@ -79,6 +96,7 @@ fun ReviewScreen(
     onGrade: (String, Grade, Boolean?) -> Unit,
     onAskAi: (Question, Set<Int>, String, Boolean?) -> Unit,
     onAskAiMemory: (Question, Set<Int>, String, Boolean?) -> Unit,
+    onUndoLastGrade: () -> Unit,
     onExit: () -> Unit,
     onRestart: () -> Unit,
     modifier: Modifier = Modifier
@@ -124,7 +142,8 @@ fun ReviewScreen(
                             onPause = onPause,
                             onGrade = onGrade,
                             onAskAi = onAskAi,
-                            onAskAiMemory = onAskAiMemory
+                            onAskAiMemory = onAskAiMemory,
+                            onUndoLastGrade = onUndoLastGrade
                         )
                     }
                 }
@@ -141,7 +160,8 @@ private fun QuestionStage(
     onPause: () -> Unit,
     onGrade: (String, Grade, Boolean?) -> Unit,
     onAskAi: (Question, Set<Int>, String, Boolean?) -> Unit,
-    onAskAiMemory: (Question, Set<Int>, String, Boolean?) -> Unit
+    onAskAiMemory: (Question, Set<Int>, String, Boolean?) -> Unit,
+    onUndoLastGrade: () -> Unit
 ) {
     val type = question.type
     val deckSettings = state.deckSettings.settingsFor(question.deck)
@@ -154,6 +174,7 @@ private fun QuestionStage(
     var gradeLocked by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     val focusManager = LocalFocusManager.current
+    val view = LocalView.current
 
     val canSubmit = when (type) {
         QuestionType.SINGLE, QuestionType.MULTIPLE, QuestionType.TRUE_FALSE -> selected.isNotEmpty()
@@ -165,6 +186,13 @@ private fun QuestionStage(
             answerCorrect = QuestionGrader.check(question, selected, input)
             revealed = true
             focusManager.clearFocus()
+            // 翻面轻 tick；客观题揭晓再叠加对/错的确认与否决反馈。
+            TikaHaptics.reveal(view)
+            when (answerCorrect) {
+                true -> TikaHaptics.confirm(view)
+                false -> TikaHaptics.reject(view)
+                null -> Unit
+            }
         }
     }
 
@@ -182,6 +210,7 @@ private fun QuestionStage(
         if (!gradeLocked) {
             gradeLocked = true
             focusManager.clearFocus()
+            TikaHaptics.confirm(view)
             onGrade(question.id, grade, answerCorrect)
         }
     }
@@ -202,7 +231,7 @@ private fun QuestionStage(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onPause) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "暂停复习")
+                Icon(TikaIcons.Pause, contentDescription = "暂停复习")
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -237,8 +266,13 @@ private fun QuestionStage(
         } else {
             0f
         }
+        val animatedProgress by animateFloatAsState(
+            targetValue = progressFraction,
+            animationSpec = tween(200),
+            label = "reviewProgress"
+        )
         LinearProgressIndicator(
-            progress = { progressFraction },
+            progress = { animatedProgress },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
@@ -335,100 +369,119 @@ private fun QuestionStage(
                     .padding(horizontal = 16.dp)
                     .padding(top = 14.dp, bottom = 12.dp)
             ) {
-                if (!revealed) {
-                    Text(
-                        text = when (type) {
-                            QuestionType.MULTIPLE -> "选择所有正确选项后提交。"
-                            QuestionType.FILL -> "填写答案后提交。"
-                            QuestionType.FLASHCARD -> "先在心里回忆，再翻面核对。"
-                            else -> "选定答案后提交。"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = submit,
-                        enabled = canSubmit,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(vertical = 14.dp)
-                    ) {
+                AnimatedContent(
+                    targetState = revealed,
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(90))
+                    },
+                    label = "reviewBottomBar"
+                ) { revealedNow ->
+                    if (!revealedNow) {
                         Text(
-                            text = if (type == QuestionType.FLASHCARD) "显示答案" else "提交答案",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                } else {
-                    val progress = state.progress[question.id]
-                    val previewNow = System.currentTimeMillis()
-                    val autoGrade = QuestionGrader.autoGrade(question, answerCorrect)
-                    if (autoGrade != null) {
-                        // 客观题已经判过分，直接按对错记录：答对「会」，答错「重来」。
-                        val correct = autoGrade == Grade.GOOD
-                        Text(
-                            text = if (correct) {
-                                "答对了，已按「会」记录；下次复习：" +
-                                    StudyScheduler.previewLabel(progress, autoGrade, previewNow, deckSettings)
-                            } else {
-                                "答错了，已按「重来」记录，稍后本组末尾会再出一次。"
+                            text = when (type) {
+                                QuestionType.MULTIPLE -> "选择所有正确选项后提交。"
+                                QuestionType.FILL -> "填写答案后提交。"
+                                QuestionType.FLASHCARD -> "先在心里回忆，再翻面核对。"
+                                else -> "选定答案后提交。"
                             },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (correct) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            }
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(10.dp))
                         Button(
-                            onClick = { gradeAction(autoGrade) },
-                            enabled = !gradeLocked,
+                            onClick = submit,
+                            enabled = canSubmit,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
                             contentPadding = PaddingValues(vertical = 14.dp)
                         ) {
                             Text(
-                                text = "下一题",
+                                text = if (type == QuestionType.FLASHCARD) "显示答案" else "提交答案",
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
                     } else {
-                        Text(
-                            text = "你掌握得怎么样？",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            GradeAction(
-                                grade = Grade.AGAIN,
-                                interval = StudyScheduler.previewLabel(progress, Grade.AGAIN, previewNow, deckSettings),
-                                modifier = Modifier.weight(1f),
-                                onClick = { gradeAction(Grade.AGAIN) }
+                        val progress = state.progress[question.id]
+                        val previewNow = System.currentTimeMillis()
+                        val autoGrade = QuestionGrader.autoGrade(question, answerCorrect)
+                        if (autoGrade != null) {
+                            // 客观题已经判过分，直接按对错记录：答对「会」，答错「重来」。
+                            val correct = autoGrade == Grade.GOOD
+                            Text(
+                                text = if (correct) {
+                                    "答对了，已按「会」记录；下次复习：" +
+                                        StudyScheduler.previewLabel(progress, autoGrade, previewNow, deckSettings)
+                                } else {
+                                    "答错了，已按「重来」记录，稍后本组末尾会再出一次。"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (correct) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                }
                             )
-                            GradeAction(
-                                grade = Grade.HARD,
-                                interval = StudyScheduler.previewLabel(progress, Grade.HARD, previewNow, deckSettings),
-                                modifier = Modifier.weight(1f),
-                                onClick = { gradeAction(Grade.HARD) }
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = { gradeAction(autoGrade) },
+                                enabled = !gradeLocked,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(vertical = 14.dp)
+                            ) {
+                                Text(
+                                    text = "下一题",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "你掌握得怎么样？",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            GradeAction(
-                                grade = Grade.GOOD,
-                                interval = StudyScheduler.previewLabel(progress, Grade.GOOD, previewNow, deckSettings),
-                                modifier = Modifier.weight(1f),
-                                onClick = { gradeAction(Grade.GOOD) }
-                            )
-                            GradeAction(
-                                grade = Grade.EASY,
-                                interval = StudyScheduler.previewLabel(progress, Grade.EASY, previewNow, deckSettings),
-                                modifier = Modifier.weight(1f),
-                                onClick = { gradeAction(Grade.EASY) }
-                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GradeAction(
+                                    grade = Grade.AGAIN,
+                                    interval = StudyScheduler.previewLabel(progress, Grade.AGAIN, previewNow, deckSettings),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { gradeAction(Grade.AGAIN) }
+                                )
+                                GradeAction(
+                                    grade = Grade.HARD,
+                                    interval = StudyScheduler.previewLabel(progress, Grade.HARD, previewNow, deckSettings),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { gradeAction(Grade.HARD) }
+                                )
+                                GradeAction(
+                                    grade = Grade.GOOD,
+                                    interval = StudyScheduler.previewLabel(progress, Grade.GOOD, previewNow, deckSettings),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { gradeAction(Grade.GOOD) }
+                                )
+                                GradeAction(
+                                    grade = Grade.EASY,
+                                    interval = StudyScheduler.previewLabel(progress, Grade.EASY, previewNow, deckSettings),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { gradeAction(Grade.EASY) }
+                                )
+                            }
                         }
+                    }
+                }
+                if (state.canUndoGrade) {
+                    TextButton(
+                        onClick = onUndoLastGrade,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            text = "撤销上次评分",
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
                 }
             }
@@ -449,31 +502,37 @@ private fun OptionCard(
     val wrongSelected = revealed && selected && !correct
     val correctRevealed = revealed && correct
     val highlighted = selected || correctRevealed
-    val background = when {
+    val backgroundTarget = when {
         wrongSelected -> scheme.errorContainer
         correctRevealed || selected -> scheme.primaryContainer
         else -> scheme.surface
     }
-    val contentColor = when {
+    val contentColorTarget = when {
         wrongSelected -> scheme.onErrorContainer
         correctRevealed || selected -> scheme.onPrimaryContainer
         else -> scheme.onSurface
     }
-    val borderColor = when {
+    val borderColorTarget = when {
         wrongSelected -> scheme.error
         highlighted -> scheme.primary
         else -> scheme.outlineVariant
     }
-    val badgeColor = when {
+    val badgeColorTarget = when {
         wrongSelected -> scheme.error
         highlighted -> scheme.primary
         else -> scheme.surfaceVariant
     }
-    val badgeTextColor = when {
+    val badgeTextColorTarget = when {
         wrongSelected -> scheme.onError
         highlighted -> scheme.onPrimary
         else -> scheme.onSurfaceVariant
     }
+    // 揭晓时刻的颜色过渡：对/错状态不瞬变，给峰值时刻留出可感知的反馈窗口。
+    val background by animateColorAsState(backgroundTarget, tween(180), label = "optionBackground")
+    val contentColor by animateColorAsState(contentColorTarget, tween(180), label = "optionContent")
+    val borderColor by animateColorAsState(borderColorTarget, tween(180), label = "optionBorder")
+    val badgeColor by animateColorAsState(badgeColorTarget, tween(180), label = "optionBadge")
+    val badgeTextColor by animateColorAsState(badgeTextColorTarget, tween(180), label = "optionBadgeText")
 
     Surface(
         onClick = onClick,
@@ -508,22 +567,32 @@ private fun OptionCard(
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.weight(1f)
             )
-            if (revealed && correct) {
+            if (revealed && (correct || wrongSelected)) {
                 Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = "正确答案",
-                    tint = scheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-            } else if (wrongSelected) {
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "你的选择错误",
-                    tint = scheme.error,
-                    modifier = Modifier.size(20.dp)
-                )
+                val markAppeared = remember { MutableTransitionState(false).apply { targetState = true } }
+                AnimatedVisibility(
+                    visibleState = markAppeared,
+                    enter = scaleIn(
+                        initialScale = 0.6f,
+                        animationSpec = tween(180, easing = LinearOutSlowInEasing)
+                    ) + fadeIn(tween(180))
+                ) {
+                    if (correct) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "正确答案",
+                            tint = scheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "你的选择错误",
+                            tint = scheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -539,6 +608,11 @@ private fun FeedbackBlock(
     onAskAi: (Question, Set<Int>, String, Boolean?) -> Unit,
     onAskAiMemory: (Question, Set<Int>, String, Boolean?) -> Unit
 ) {
+    // 判定结果入场：淡入 + 轻微上移，与翻面触觉同步构成峰值时刻。
+    val appear = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        appear.animateTo(1f, tween(220))
+    }
     if (question.type.isObjective) {
         val isCorrect = answerCorrect == true
         val background = if (isCorrect) {
@@ -552,6 +626,10 @@ private fun FeedbackBlock(
             MaterialTheme.colorScheme.onErrorContainer
         }
         Surface(
+            modifier = Modifier.graphicsLayer {
+                alpha = appear.value
+                translationY = (1f - appear.value) * 24f
+            },
             shape = RoundedCornerShape(18.dp),
             color = background,
             contentColor = contentColor
@@ -586,6 +664,10 @@ private fun FeedbackBlock(
         }
     } else {
         Surface(
+            modifier = Modifier.graphicsLayer {
+                alpha = appear.value
+                translationY = (1f - appear.value) * 24f
+            },
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -731,6 +813,17 @@ private fun CompletionContent(
     } else {
         null
     }
+    // 完成页图标弹性缩放入场：奖励时刻要有份量感（Peak-End）。
+    val trophyScale = remember { Animatable(0.7f) }
+    LaunchedEffect(Unit) {
+        trophyScale.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -741,6 +834,10 @@ private fun CompletionContent(
         Box(
             modifier = Modifier
                 .size(88.dp)
+                .graphicsLayer {
+                    scaleX = trophyScale.value
+                    scaleY = trophyScale.value
+                }
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
@@ -773,7 +870,7 @@ private fun CompletionContent(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 26.dp, vertical = 16.dp),
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(28.dp)
                 ) {
                     CompletionStat(
